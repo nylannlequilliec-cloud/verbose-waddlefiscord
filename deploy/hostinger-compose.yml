@@ -1,0 +1,27 @@
+# Compose déployé sur le VPS Hostinger (Traefik y tourne déjà et gère le HTTPS).
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fiscord
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: fiscord
+    volumes: [pgdata:/var/lib/postgresql/data]
+
+  server:
+    image: ghcr.io/nylannlequilliec-cloud/fiscord-server:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://fiscord:${POSTGRES_PASSWORD}@postgres:5432/fiscord
+      FISCORD_INVITE_CODE: ${FISCORD_INVITE_CODE}
+    depends_on: [postgres]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.fiscord.rule=Host(`fiscord.mission-poilus.cloud`)
+      - traefik.http.routers.fiscord.entrypoints=websecure
+      - traefik.http.routers.fiscord.tls.certresolver=letsencrypt
+      - traefik.http.services.fiscord.loadbalancer.server.port=8080
+
+volumes:
+  pgdata:
