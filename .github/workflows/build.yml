@@ -1,0 +1,44 @@
+# Construit l'installateur Windows (et vérifie le serveur) à chaque push.
+# Le fichier .exe/.msi se télécharge dans l'onglet Actions > le dernier run > Artifacts.
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: fiscord, POSTGRES_PASSWORD: fiscord, POSTGRES_DB: fiscord }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo build -p fiscord-server
+      - run: |
+          FISCORD_INVITE_CODE=ci ./target/debug/fiscord-server &
+          sleep 3
+          node scripts/e2e.mjs http://localhost:8080 ci
+
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: app
+      - run: npx tauri build
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiscord-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi

@@ -1,0 +1,27 @@
+<script lang="ts">
+  // Icônes reprises de la preview (traits 24×24).
+  let { name, size = 20, sw = 2, cls = '', fill = 'none' }: { name: string; size?: number; sw?: number; cls?: string; fill?: string } = $props()
+</script>
+
+<svg class={cls} width={size} height={size} viewBox="0 0 24 24" {fill} stroke="currentColor" stroke-width={sw} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {#if name === 'chat'}<path d="M4 5h16v11H9l-5 4z" />
+  {:else if name === 'phone'}<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" />
+  {:else if name === 'coms'}<rect x="3" y="4" width="18" height="6" rx="2" /><rect x="3" y="14" width="18" height="6" rx="2" />
+  {:else if name === 'palette'}<path d="M12 3a9 9 0 0 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-1.2-1-1.6-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.6-4-8.2-9-8.2z" /><circle cx="7.5" cy="11" r="1.2" /><circle cx="10.5" cy="7.5" r="1.2" /><circle cx="15" cy="7.5" r="1.2" />
+  {:else if name === 'bell'}<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4" />
+  {:else if name === 'gear'}<circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" />
+  {:else if name === 'search'}<circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+  {:else if name === 'swap'}<path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7" />
+  {:else if name === 'mic'}<rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+  {:else if name === 'headset'}<path d="M4 15v-3a8 8 0 0 1 16 0v3" /><path d="M4 15h3v5H5a1 1 0 0 1-1-1zM20 15h-3v5h2a1 1 0 0 0 1-1z" />
+  {:else if name === 'hangup'}<path d="M3 14c5-4 13-4 18 0l-2 3-4-1v-2a10 10 0 0 0-6 0v2l-4 1z" />
+  {:else if name === 'camera'}<rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3" />
+  {:else if name === 'screen'}<rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
+  {:else if name === 'plus'}<path d="M12 5v14M5 12h14" />
+  {:else if name === 'chev'}<path d="m6 9 6 6 6-6" />
+  {:else if name === 'check'}<path d="m5 12 5 5 9-10" />
+  {:else if name === 'star'}<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
+  {:else if name === 'folder'}<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  {:else if name === 'logout'}<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11" />
+  {/if}
+</svg>

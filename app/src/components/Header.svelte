@@ -1,0 +1,73 @@
+<script lang="ts">
+  import { app } from '../lib/store.svelte'
+  import Icon from './Icon.svelte'
+  import { ini, col } from '../lib/util'
+
+  const ST = { on: ['#5fd08a', 'En ligne'], away: ['#f2c14e', 'Absent'], dnd: ['#e5484d', 'Ne pas déranger'] } as const
+  let q = $state('')
+
+  const results = $derived.by(() => {
+    const ql = q.trim().toLowerCase()
+    const all = [
+      ...app.convs.map((c) => ({ key: 'c' + c.id, name: app.convName(c), kind: c.is_group ? 'Groupe' : 'Discussion', go: () => { app.go('dis'); app.openConv(c.id) } })),
+      ...app.users.filter((u) => u.id !== app.me?.id).map((u) => ({ key: 'u' + u.id, name: u.display_name, kind: 'Contact', go: () => app.go('con') })),
+    ]
+    return (ql ? all.filter((r) => r.name.toLowerCase().includes(ql)) : all.slice(0, 6)).slice(0, 12)
+  })
+  const myName = $derived(app.me?.display_name ?? 'Toi')
+</script>
+
+<header style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
+  <nav aria-label="Navigation principale" class="stack" style="perspective:600px">
+    <div class="grp hg" class:hide={app.alt} inert={app.alt}>
+      <button class="tab" class:on={app.screen === 'dis'} onclick={() => app.go('dis')} aria-label="Discussion" title="Discussion"><Icon name="chat" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'con'} onclick={() => app.go('con')} aria-label="Contacts et appels" title="Contacts & appels"><Icon name="phone" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés" title="Communautés"><Icon name="coms" size={22} /></button>
+    </div>
+    <div class="grp hg" class:hide={!app.alt} inert={!app.alt}>
+      <button class="tab" class:on={app.screen === 'pro'} onclick={() => app.go('pro')} aria-label="Profil et thèmes" title="Profil & thèmes"><Icon name="palette" size={22} /></button>
+      <button class="tab" aria-label="Notifications" title="Notifications (bientôt)"><Icon name="bell" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'set'} onclick={() => app.go('set')} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
+    </div>
+  </nav>
+  <div class="hright" style="display:flex;align-items:center;justify-content:flex-end;gap:18px">
+    <span aria-hidden="true" style="width:3px;height:30px;border-radius:2px;background:var(--text);opacity:.5;margin:0 -6px 0 10px"></span>
+    <button class="nb" class:on={app.search} onclick={() => { app.search = !app.search; app.prof = false }} aria-label="Rechercher" title="Rechercher"><Icon name="search" sw={2.2} /></button>
+    <button class="nb" onclick={() => (app.alt = !app.alt)} aria-label="Passer à la 2e navbar" title="Passer à la 2e navbar" style="border:1px solid var(--border)">
+      <Icon name="swap" cls={'swap' + (app.alt ? ' alt' : '')} />
+    </button>
+    <button class="nb" onclick={() => { app.prof = !app.prof; app.search = false }} aria-label="Profil et statut" title="Profil">
+      <span class:halo={app.look.deco === 'halo'} style="position:relative;width:34px;height:34px;border-radius:50%">
+        {#if app.look.deco === 'neon'}<span class="neon"></span>{/if}
+        <span style="position:relative;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;background:#c9cddb;color:#0d0e12;border:2px solid var(--surface)">{ini(myName)}</span>
+        <span style="position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--surface);background:{app.link === 'on' ? ST[app.status][0] : '#6b7080'};transition:background .3s"></span>
+      </span>
+    </button>
+  </div>
+</header>
+
+<aside class="drop" class:on={app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
+  <label for="fz-q" style="font:700 17px 'Space Grotesk',sans-serif">Rechercher</label>
+  <input id="fz-q" bind:value={q} placeholder="Personne, discussion…" autocomplete="off" style="height:44px;border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
+  <div style="display:flex;flex-direction:column;gap:4px;overflow:auto">
+    {#each results as s (s.key)}
+      <button class="tab msg" onclick={() => { s.go(); app.search = false }} style="justify-content:flex-start;text-align:left;color:var(--text)">
+        <span style="width:28px;height:28px;border-radius:9px;display:grid;place-items:center;font-size:12px;font-weight:700;background:{col(s.name)};color:#0d0e12">{ini(s.name)}</span>
+        <span style="flex:1">{s.name}</span><span style="font-size:12px;color:var(--muted);font-weight:500">{s.kind}</span>
+      </button>
+    {:else}
+      <p style="margin:0;color:var(--muted);font-size:13px">Rien trouvé.</p>
+    {/each}
+  </div>
+</aside>
+
+<div class="drop" class:on={app.prof} style="position:absolute;top:70px;right:14px;width:240px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:4px">
+  <p style="margin:0 0 6px;font-size:13px;color:var(--muted)">Ton statut</p>
+  {#each Object.entries(ST) as [k, [color, label]] (k)}
+    <button class="tab" onclick={() => { app.status = k as 'on'; app.prof = false }} style="justify-content:flex-start;background:{app.status === k ? 'var(--surface2)' : 'transparent'};color:var(--text)">
+      <span style="width:10px;height:10px;border-radius:50%;background:{color}"></span>{label}
+    </button>
+  {/each}
+  <button class="btn" onclick={() => app.go('pro')} style="margin-top:6px;background:var(--accent);color:var(--on-accent)">Modifier le profil</button>
+  <button class="btn" onclick={() => app.logout()} style="background:var(--surface2);color:var(--text);display:flex;align-items:center;justify-content:center;gap:8px"><Icon name="logout" size={18} />Se déconnecter</button>
+</div>

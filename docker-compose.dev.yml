@@ -1,0 +1,12 @@
+# Développement : juste la base de données. Lance ensuite le serveur avec `cargo run -p fiscord-server`.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: fiscord
+      POSTGRES_PASSWORD: fiscord
+      POSTGRES_DB: fiscord
+    ports: ["5432:5432"]
+    volumes: [pgdev:/var/lib/postgresql/data]
+volumes:
+  pgdev:
