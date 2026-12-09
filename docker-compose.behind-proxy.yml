@@ -1,0 +1,4 @@
+# Variante quand un proxy HTTPS existe déjà sur le VPS : le serveur n'est exposé qu'en local.
+services:
+  server:
+    ports: ["127.0.0.1:8088:8080"]

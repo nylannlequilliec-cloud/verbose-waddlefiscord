@@ -54,7 +54,7 @@ en temps réel, et qu'un intrus ne peut ni lire ni écrire dans une discussion p
 | `server/` | Serveur Rust : `routes.rs` (API), `gateway.rs` (WebSocket temps réel), `migrations/` (schéma SQL) |
 | `app/src/` | Interface Svelte : `screens/` (les écrans), `components/` (barre du haut, languette d'appel…), `lib/` (client API, état, thèmes) |
 | `app/src-tauri/` | Coque native Tauri 2 (Windows, macOS, Linux, puis Android/iOS) |
-| `docker-compose.yml`, `Caddyfile` | Mise en ligne sur le VPS (étape 2) |
+| `docker-compose.yml`, `Caddyfile`, `DEPLOY.md` | Mise en ligne sur le VPS (étape 2, guide pas à pas) |
 
 ## Sécurité, en bref
 
