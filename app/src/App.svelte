@@ -4,6 +4,7 @@
   import Header from './components/Header.svelte'
   import CallDock from './components/CallDock.svelte'
   import Ring from './components/Ring.svelte'
+  import WinCtl, { desktopApp } from './components/WinCtl.svelte'
   import Login from './components/Login.svelte'
   import Discussion from './screens/Discussion.svelte'
   import Contacts from './screens/Contacts.svelte'
@@ -30,6 +31,10 @@
 
 <div class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
   style="{rootVars};height:var(--vh,100dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)">
+  {#if !app.me && desktopApp}
+    <!-- Pas de barre du haut avant la connexion : bande pour déplacer la fenêtre + boutons. -->
+    <div data-tauri-drag-region style="height:48px;flex-shrink:0;display:flex;justify-content:flex-end;align-items:center;padding:0 10px"><WinCtl /></div>
+  {/if}
   {#if app.me}
     <Header />
     <CallDock />

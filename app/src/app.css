@@ -44,7 +44,6 @@ body{margin:0;background:#0d0e12}*{box-sizing:border-box}
 .field{height:44px;border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:0 14px;font:15px Inter,sans-serif;min-width:0}
 .cdock:not(.show) .live,.call.off .talk,.cdock:not(.show) *{animation:none!important}
 @media (hover:none){.card:hover,.nb:hover,.tab:hover,.chip:hover,.btn:hover,.pill:hover{transform:none;box-shadow:none}}
-@media (prefers-reduced-motion:reduce){.neon,.orbit,.spk,.blob,.talk,.live,.halo{animation:none!important}}
 @media(max-width:760px){
   .main{padding:10px 10px 100px!important}
   .main.fill{padding:8px 8px 8px!important}

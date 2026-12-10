@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/store.svelte'
   import Icon from './Icon.svelte'
+  import WinCtl from './WinCtl.svelte'
   import { askPermission } from '../lib/notify'
   import { ini, col } from '../lib/util'
 
@@ -25,20 +26,20 @@
 
 <svelte:window onpointerdown={outside} onkeydown={key} />
 
-<header style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
-  <nav aria-label="Navigation principale" class="stack" style="perspective:600px">
-    <div class="grp hg" class:hide={app.alt} inert={app.alt}>
+<header data-tauri-drag-region style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
+  <nav data-tauri-drag-region aria-label="Navigation principale" class="stack" style="perspective:600px">
+    <div data-tauri-drag-region class="grp hg" class:hide={app.alt} inert={app.alt}>
       <button class="tab" class:on={app.screen === 'dis'} aria-current={app.screen === 'dis' ? 'page' : undefined} onclick={() => app.go('dis')} aria-label="Discussion{app.totalUnread ? `, ${app.totalUnread} non lus` : ''}" title="Discussion"><Icon name="chat" size={22} />{#if app.totalUnread}<span class="badge">{app.totalUnread > 99 ? '99+' : app.totalUnread}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Contacts et appels{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Contacts & appels"><Icon name="phone" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés{app.guildUnread ? ', non lu' : ''}" aria-current={app.screen === 'com' ? 'page' : undefined} title="Communautés"><Icon name="coms" size={22} />{#if app.guildUnread && app.screen !== 'com'}<span class="badge" style="min-width:12px;height:12px;padding:0;top:2px;right:2px"></span>{/if}</button>
     </div>
-    <div class="grp hg" class:hide={!app.alt} inert={!app.alt}>
+    <div data-tauri-drag-region class="grp hg" class:hide={!app.alt} inert={!app.alt}>
       <button class="tab" class:on={app.screen === 'pro'} onclick={() => app.go('pro')} aria-label="Profil et thèmes" title="Profil & thèmes"><Icon name="palette" size={22} /></button>
       <button class="tab" onclick={() => { app.prefs.notifs = !app.prefs.notifs; if (app.prefs.notifs) askPermission(); app.toast(app.prefs.notifs ? 'Notifications activées' : 'Notifications coupées') }} aria-pressed={app.prefs.notifs} aria-label="Notifications {app.prefs.notifs ? 'activées' : 'coupées'}" title="Notifications {app.prefs.notifs ? 'activées' : 'coupées'} (clic pour changer)" style="opacity:{app.prefs.notifs ? 1 : 0.5}"><Icon name="bell" size={22} /></button>
       <button class="tab" class:on={app.screen === 'set'} onclick={() => app.go('set')} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
     </div>
   </nav>
-  <div class="hright" style="display:flex;align-items:center;justify-content:flex-end;gap:18px">
+  <div data-tauri-drag-region class="hright" style="display:flex;align-items:center;justify-content:flex-end;gap:18px">
     <span aria-hidden="true" style="width:3px;height:30px;border-radius:2px;background:var(--text);opacity:.5;margin:0 -6px 0 10px"></span>
     <button class="nb" class:on={app.search} onclick={() => { app.search = !app.search; app.prof = false }} aria-label="Rechercher" title="Rechercher"><Icon name="search" sw={2.2} /></button>
     <button class="nb" onclick={() => (app.alt = !app.alt)} aria-label="Passer à la 2e navbar" title="Passer à la 2e navbar" style="border:1px solid var(--border)">
@@ -51,6 +52,7 @@
         <span style="position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--surface);background:{app.link === 'on' ? ST[app.status][0] : '#6b7080'};transition:background .3s"></span>
       </span>
     </button>
+    <WinCtl />
   </div>
 </header>
 

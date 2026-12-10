@@ -9,11 +9,12 @@ import { mentions } from './rich'
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
 export type Status = 'on' | 'away' | 'dnd'
 
-const reducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 export const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 
 export const DEFAULT_PREFS = {
-  anim: !reducedMotion, scale: 100, radius: 18, avatars: true, h24: true, typing: true, enter: !touch,
+  // Animations allumées par défaut, quel que soit le réglage « Effets d'animation » de Windows
+  // (souvent coupé sur PC, ce qui éteignait tout). L'interrupteur est dans Paramètres.
+  anim: true, animV: 0, scale: 100, radius: 18, avatars: true, h24: true, typing: true, enter: !touch,
   dockTab: true, notifs: true, sounds: true, focusRing: true, bigTargets: touch, startScreen: 'dis',
   noise: true, echo: true, ptt: false, outVol: 100,
 }
@@ -97,6 +98,8 @@ class Store {
 
   constructor() {
     this.screen = this.prefs.startScreen as Screen
+    // Les anciennes versions avaient coupé les animations à cause du réglage Windows : on les rallume une fois.
+    if (this.prefs.animV < 2) { this.prefs.anim = true; this.prefs.animV = 2 }
     voice.onDrop = () => { if (this.inCall) { this.toast('Appel coupé (connexion perdue)'); this.endCall() } }
     this.api.onUnauthorized = () => this.expired()
     $effect.root(() => {

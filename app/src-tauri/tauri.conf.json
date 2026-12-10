@@ -13,11 +13,15 @@
     "windows": [
       {
         "title": "Fiscord",
-        "width": 1366,
-        "height": 860,
+        "width": 1180,
+        "height": 700,
         "minWidth": 720,
-        "minHeight": 620,
-        "dragDropEnabled": false
+        "minHeight": 560,
+        "center": true,
+        "dragDropEnabled": false,
+        "decorations": false,
+        "shadow": true,
+        "backgroundColor": "#0D0E12"
       }
     ],
     "security": {
