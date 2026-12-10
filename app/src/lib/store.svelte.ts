@@ -982,6 +982,19 @@ class Store {
     this.folders.push({ id: 'f' + Date.now(), name: name.slice(0, 28), color: PAL[this.folders.length % PAL.length], open: true, m: [...ids] })
   }
   removeFolder(id: string) { this.folders = this.folders.filter((f) => f.id !== id) }
+
+  // ---------- médias (lot 2)
+  /** Adresse du serveur (pour les /files/… relatifs). */
+  get mediaBase() { return this.api.base }
+  upload(file: Blob, name: string, o?: Parameters<Api['upload']>[2]) { return this.api.upload(file, name, o) }
+  /** Envoie texte + pièces jointes ensemble. */
+  async sendWithFiles(text: string, conv: string, replyTo: string | null | undefined, ids: string[]) {
+    const m = await this.api.sendMedia(conv, text, replyTo, ids)
+    this.addMessage(m, true)
+  }
+  unfurl(url: string) { return this.api.unfurl(url) }
+  gifs(q = '') { return this.api.gifs(q) }
+  proxied(url: string) { return this.api.proxied(url) }
 }
 
 export const app = new Store()

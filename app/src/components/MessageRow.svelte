@@ -1,5 +1,6 @@
 <script module lang="ts">
   import type { Message } from '../lib/api'
+  import type { MediaItem } from '../lib/media'
 
   /** Ce que la liste partage avec chaque ligne (lu à la demande : une ligne ne se redessine que si ce qui la concerne change). */
   export type RowCtx = {
@@ -27,6 +28,8 @@
     pDown(e: PointerEvent, m: Message): void
     pMove(e: PointerEvent): void
     cancelLp(): void
+    /** Visionneuse plein écran (images jointes ou d'aperçu). */
+    openMedia(items: MediaItem[], i: number): void
   }
 
   const INVITE = /fiscord:\/\/invite\/([A-Za-z0-9]{4,16})/
@@ -46,8 +49,11 @@
   import { openLink } from '../lib/notify'
   import { layer } from '../lib/ui-helpers.svelte'
   import type { Reaction } from '../lib/api'
+  import { mediaLike } from '../lib/media'
   import Avatar from './Avatar.svelte'
   import Icon from './Icon.svelte'
+  import Attachments from './Attachments.svelte'
+  import Embed from './Embed.svelte'
 
   let { m, first, day = '', newMark = false, ctx }: { m: Message; first: boolean; day?: string; newMark?: boolean; ctx: RowCtx } = $props()
 
@@ -61,6 +67,19 @@
   const time = $derived(first ? hhmm(m.created_at, app.prefs.h24) : '')
   const canDelete = $derived(mine || ctx.canModerate)
   const hold = $derived(ctx.holdId === m.id)
+
+  // Médias : pièces jointes, aperçus des 3 premiers liens (pas pendant la modification du message).
+  const urls = $derived(parts ? [...new Set(parts.filter((p) => p.kind === 'link').map((p) => p.t))].slice(0, 3) : [])
+  /** Le message n'est qu'un lien d'image / GIF / vidéo : on n'affiche que le média (comme Discord). */
+  const onlyUrl = $derived(urls.length === 1 && m.content.trim() === urls[0])
+  let embedMedia = $state<boolean | null>(null)
+  const hideText = $derived(onlyUrl && (embedMedia ?? mediaLike(urls[0])))
+  const files = $derived(m.attachments?.length ? m.attachments : null)
+  const bubble = $derived(!(files || hideText) || (!!m.content.trim() && !hideText))
+  const showEmbeds = $derived(urls.length > 0 && ctx.editingId !== m.id)
+  const lpH = touch
+    ? { onpointerdown: (e: PointerEvent) => ctx.pDown(e, m), onpointermove: (e: PointerEvent) => ctx.pMove(e), onpointerup: () => ctx.cancelLp(), onpointercancel: () => ctx.cancelLp(), onpointerleave: () => ctx.cancelLp(), oncontextmenu: (e: Event) => e.preventDefault() }
+    : {}
 
   // Survol / focus : on ne crée la barre d'actions qu'à ce moment-là.
   let hot = $state(false)
@@ -97,8 +116,10 @@
   <div class="mcol">
     {#if m.reply_to}
       {@const rt = m.reply_to}
-      <button type="button" class="rq" onclick={() => ctx.jump(rt.id)} title="Voir le message d'origine"><span aria-hidden="true">↪</span> <b>{app.user(rt.author_id)?.display_name ?? 'Ancien membre'}</b> <span class="rqt">{rt.content}{rt.content.length >= 120 ? '…' : ''}</span></button>
+      <button type="button" class="rq" onclick={() => ctx.jump(rt.id)} title="Voir le message d'origine"><span aria-hidden="true">↪</span> <b>{app.user(rt.author_id)?.display_name ?? 'Ancien membre'}</b> <span class="rqt">{rt.content || 'Pièce jointe'}{rt.content.length >= 120 ? '…' : ''}</span></button>
     {/if}
+    {#if !bubble && first}<div class="mhead"><b class="who">{who}</b> <span class="tm">{time}</span></div>{/if}
+    {#if bubble}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="bub" class:ment
       onpointerdown={touch ? (e) => ctx.pDown(e, m) : undefined} onpointermove={touch ? ctx.pMove : undefined} onpointerup={touch ? ctx.cancelLp : undefined}
@@ -111,6 +132,14 @@
         </span>
       {/if}
     </div>
+    {/if}
+    {#if files || showEmbeds}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="media" {...lpH}>
+        {#if files}<Attachments list={files} open={ctx.openMedia} />{/if}
+        {#if showEmbeds}{#each urls as u (u)}<Embed url={u} open={ctx.openMedia} onmedia={onlyUrl ? (v) => (embedMedia = v) : undefined} />{/each}{/if}
+      </div>
+    {/if}
     {#if m.reactions?.length}
       <div class="rxs">
         {#each m.reactions as rx (rx.emoji)}
@@ -150,6 +179,10 @@
   .bub { border-radius: 16px; padding: 9px 13px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; transition: box-shadow calc(.3s * var(--spd)) var(--ease), border-color .2s }
   .bub.ment { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface2)) }
   .who, .tm { font-size: 12px }
+  .mhead { padding: 0 4px; color: var(--muted) }
+  .mhead .who { color: var(--text) }
+  .media { display: flex; flex-direction: column; gap: 6px; align-items: inherit; max-width: 100% }
+  :global(.t) .media { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
   .tm { opacity: .85 }
   .bub a { color: inherit; text-decoration: underline }
   .flash .bub, .editing .bub { box-shadow: 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 45%, transparent) }

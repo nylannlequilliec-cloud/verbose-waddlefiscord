@@ -4,7 +4,20 @@ export interface Message {
   id: string; conversation_id: string; author_id: string; content: string; created_at: string
   /** Chat riche (absents sur un ancien serveur). */
   edited_at?: string | null; reply_to?: ReplyRef | null; reactions?: Reaction[]
+  /** Fichiers joints (lot 2 ; absents sur un ancien serveur). */
+  attachments?: Attachment[]
 }
+/** Fichier envoyé : `url` est relative au serveur (/files/{id}/{nom}). */
+export interface Attachment { id: string; url: string; filename: string; mime: string; size: number; width?: number | null; height?: number | null }
+/** Aperçu d'un lien (`image` : adresse absolue, à afficher via /api/proxy). */
+export interface Unfurl {
+  url: string; kind: 'link' | 'image' | 'video' | 'youtube'
+  title?: string | null; description?: string | null; site_name?: string | null; image?: string | null
+  color?: string | null; video_id?: string | null
+  /** Rempli par l'appli (GIF envoyé depuis le sélecteur) : dimensions connues d'avance. */
+  width?: number; height?: number
+}
+export interface Gif { id: string; url: string; full: string; width: number; height: number; title: string }
 /** Message cité (contenu tronqué à 120 caractères). */
 export interface ReplyRef { id: string; author_id: string; content: string }
 export interface Reaction { emoji: string; user_ids: string[] }
@@ -186,6 +199,47 @@ export class Api {
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')
+  }
+
+  // ---------- médias (lot 2)
+  /** Envoie un fichier (corps brut). XMLHttpRequest pour suivre la progression ; `signal` pour annuler. */
+  upload(file: Blob, filename: string, o: { width?: number; height?: number; onProgress?: (f: number) => void; signal?: AbortSignal } = {}) {
+    return new Promise<Attachment>((resolve, reject) => {
+      const x = new XMLHttpRequest()
+      x.open('POST', this.base + '/api/uploads')
+      if (this.token) x.setRequestHeader('Authorization', 'Bearer ' + this.token)
+      x.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+      x.setRequestHeader('X-Filename', encodeURIComponent(filename))
+      if (o.width && o.height) { x.setRequestHeader('X-Width', String(Math.round(o.width))); x.setRequestHeader('X-Height', String(Math.round(o.height))) }
+      x.upload.onprogress = (e) => { if (e.lengthComputable) o.onProgress?.(e.loaded / e.total) }
+      x.onload = () => {
+        let data: (Attachment & { error?: string }) | null = null
+        try { data = JSON.parse(x.responseText) } catch { /* pas du JSON */ }
+        if (x.status >= 200 && x.status < 300 && data?.id) return resolve(data)
+        if (x.status === 401) this.onUnauthorized?.()
+        const msg = x.status === 413 ? 'Fichier trop gros (50 Mo max)' : data?.error ? cap(data.error) : STATUS_FR[x.status] ?? `Erreur ${x.status}`
+        reject(new ApiError(x.status, msg))
+      }
+      x.onerror = () => reject(new ApiError(0, 'Envoi coupé. Vérifie ton réseau.'))
+      x.onabort = () => reject(new ApiError(-1, 'Annulé'))
+      o.signal?.addEventListener('abort', () => x.abort())
+      x.send(file)
+    })
+  }
+  /** Message avec pièces jointes (texte vide permis s'il y a des fichiers). */
+  sendMedia(conv: string, content: string, reply_to_id: string | null | undefined, attachment_ids: string[]) {
+    const body: Record<string, unknown> = { content }
+    if (reply_to_id) body.reply_to_id = reply_to_id
+    if (attachment_ids.length) body.attachment_ids = attachment_ids
+    return this.req<Message>('POST', `/api/conversations/${conv}/messages`, body)
+  }
+  unfurl(url: string) { return this.req<Unfurl>('GET', '/api/unfurl?url=' + encodeURIComponent(url)) }
+  gifs(q = '') { return this.req<Gif[]>('GET', q ? '/api/gifs/search?q=' + encodeURIComponent(q) : '/api/gifs/trending') }
+  /** Image d'un aperçu, passée par le serveur (qui demande l'en-tête Authorization) : Blob. */
+  async proxied(url: string) {
+    const res = await fetch(this.base + '/api/proxy?url=' + encodeURIComponent(url), { headers: this.token ? { Authorization: 'Bearer ' + this.token } : {} })
+    if (!res.ok) throw new ApiError(res.status, STATUS_FR[res.status] ?? `Erreur ${res.status}`)
+    return res.blob()
   }
 }
 
