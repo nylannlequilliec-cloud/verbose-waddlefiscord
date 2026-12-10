@@ -33,6 +33,11 @@ class Updater {
     getVersion().then((v) => (this.version = v)).catch(() => {})
     setTimeout(() => this.check(), 4000)
     this.timer = setInterval(() => this.check(), 30 * 60 * 1000)
+    // Au retour sur l'app (téléphone sorti de veille, fenêtre réaffichée) : on revérifie, au plus toutes les 10 min.
+    let last = Date.now()
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - last > 10 * 60 * 1000) { last = Date.now(); this.check() }
+    })
   }
 
   async check() {
