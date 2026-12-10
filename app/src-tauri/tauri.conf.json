@@ -38,5 +38,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ0MTIyMzY0QjRCRDMzN0YKUldSL003MjBaQ01TUk1mTjA0RE1PYkptNlVqbURjV0dJdGVtVWN5a2JMby9QOHpMYzFORVZRLysK",
+      "endpoints": [
+        "https://github.com/nylannlequilliec-cloud/verbose-waddlefiscord/releases/download/windows/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

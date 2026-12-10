@@ -5,6 +5,7 @@
   import CallDock from './components/CallDock.svelte'
   import Ring from './components/Ring.svelte'
   import WinCtl, { desktopApp } from './components/WinCtl.svelte'
+  import { updater } from './lib/update.svelte'
   import Login from './components/Login.svelte'
   import Discussion from './screens/Discussion.svelte'
   import Contacts from './screens/Contacts.svelte'
@@ -12,6 +13,7 @@
   import Profil from './screens/Profil.svelte'
   import Parametres from './screens/Parametres.svelte'
 
+  updater.start()
   let booting = $state(!!app.token)
   let bootErr = $state('')
 

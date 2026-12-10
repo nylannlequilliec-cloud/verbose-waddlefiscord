@@ -2,6 +2,7 @@
   import { app } from '../lib/store.svelte'
   import Icon from './Icon.svelte'
   import WinCtl from './WinCtl.svelte'
+  import { updater } from '../lib/update.svelte'
   import { askPermission } from '../lib/notify'
   import { ini, col } from '../lib/util'
 
@@ -40,6 +41,12 @@
     </div>
   </nav>
   <div data-tauri-drag-region class="hright" style="display:flex;align-items:center;justify-content:flex-end;gap:18px">
+    {#if updater.next}
+      <button class="nb upd" onclick={() => updater.install()} disabled={updater.progress !== null}
+        aria-label="Installer la mise à jour {updater.next}" title={updater.error || `Nouvelle version ${updater.next} : clique pour installer et relancer`}>
+        {#if updater.progress !== null}<span style="font:700 11px 'JetBrains Mono',monospace">{updater.progress}%</span>{:else}<Icon name="download" sw={2.4} />{/if}
+      </button>
+    {/if}
     <span aria-hidden="true" style="width:3px;height:30px;border-radius:2px;background:var(--text);opacity:.5;margin:0 -6px 0 10px"></span>
     <button class="nb" class:on={app.search} onclick={() => { app.search = !app.search; app.prof = false }} aria-label="Rechercher" title="Rechercher"><Icon name="search" sw={2.2} /></button>
     <button class="nb" onclick={() => (app.alt = !app.alt)} aria-label="Passer à la 2e navbar" title="Passer à la 2e navbar" style="border:1px solid var(--border)">
@@ -55,6 +62,11 @@
     <WinCtl />
   </div>
 </header>
+
+<style>
+  .upd{background:#2f9e5c!important;color:#fff!important;animation:ringp 2s infinite}
+  .upd:hover{transform:scale(1.08)}
+</style>
 
 <aside class="drop" class:on={app.search} inert={!app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
   <label for="fz-q" style="font:700 17px 'Space Grotesk',sans-serif">Rechercher</label>

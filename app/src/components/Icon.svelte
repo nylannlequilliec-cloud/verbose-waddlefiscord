@@ -17,6 +17,7 @@
   {:else if name === 'hangup'}<path d="M3 14c5-4 13-4 18 0l-2 3-4-1v-2a10 10 0 0 0-6 0v2l-4 1z" />
   {:else if name === 'camera'}<rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3" />
   {:else if name === 'screen'}<rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" />
+  {:else if name === 'download'}<path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
   {:else if name === 'plus'}<path d="M12 5v14M5 12h14" />
   {:else if name === 'chev'}<path d="m6 9 6 6 6-6" />
   {:else if name === 'check'}<path d="m5 12 5 5 9-10" />

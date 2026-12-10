@@ -3,6 +3,9 @@
   import { PRESETS } from '../lib/theme'
   import { askPermission } from '../lib/notify'
   import { voice } from '../lib/voice.svelte'
+  import { updater } from '../lib/update.svelte'
+  let checking = $state(false)
+  async function checkNow() { checking = true; await updater.check(); checking = false; app.toast(updater.next ? `Version ${updater.next} disponible` : 'Tu as la dernière version') }
 
   type Item = { k: keyof Prefs; label: string; hint: string; type: 't' | 's' | 'r'; min?: number; max?: number; step?: number; unit?: string; opts?: [string, string][] }
   // « soon » : réglage enregistré mais pas encore branché (arrive avec la fonction concernée).
@@ -110,4 +113,12 @@
       </div>
     {/each}
   </div>
+  {#if updater.version}
+    <p style="margin:0;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      Fiscord {updater.version}
+      {#if updater.next}<button class="btn" onclick={() => updater.install()} style="background:#2f9e5c;color:#fff">Installer la version {updater.next}</button>
+      {:else}<button class="btn" onclick={checkNow} disabled={checking} style="background:var(--surface2);color:var(--text)">{checking ? 'Recherche…' : 'Vérifier les mises à jour'}</button>{/if}
+      {#if updater.error}<span role="alert" style="color:var(--danger)">{updater.error}</span>{/if}
+    </p>
+  {/if}
 </section>
