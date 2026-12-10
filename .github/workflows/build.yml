@@ -60,3 +60,36 @@ jobs:
           push: true
           tags: ghcr.io/nylannlequilliec-cloud/fiscord-srv:latest
           labels: org.opencontainers.image.source=https://github.com/nylannlequilliec-cloud/verbose-waddlefiscord
+
+  android-apk:
+    # Fabrique l'APK Android et le publie dans la release « android » (lien direct pour le téléphone).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: app
+      - name: Générer le projet Android et compiler l'APK
+        working-directory: app
+        env:
+          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android init --ci
+          npx tauri android build --apk --debug --target aarch64
+          find src-tauri/gen/android -name "*.apk" -exec cp {} ../fiscord.apk \;
+          ls -la ../fiscord.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android
+          name: Fiscord Android (dernière version)
+          body: "Installe fiscord.apk sur ton téléphone Android (autorise l'installation depuis le navigateur si Android le demande)."
+          files: fiscord.apk
+          make_latest: true

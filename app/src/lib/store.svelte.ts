@@ -25,7 +25,7 @@ export interface Folder { id: string; name: string; color: string; open: boolean
 
 class Store {
   // --- session
-  server = $state(localStorage.getItem('fiscord.server') || 'http://localhost:8080')
+  server = $state(localStorage.getItem('fiscord.server') || 'https://fiscord.mission-poilus.cloud')
   token = $state<string | null>(localStorage.getItem('fiscord.token'))
   me = $state<User | null>(null)
   online = $state<Record<string, boolean>>({})

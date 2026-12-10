@@ -87,7 +87,7 @@
       <button class="btn" type="submit" style="background:var(--surface2);color:var(--text)">+ Créer</button>
     </form>
   </div>
-  <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Glisse un contact sur un dossier (ou sur sa puce) pour l'y ranger. Les dossiers sont enregistrés sur cet appareil.</p>
+  <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Glisse un contact sur un dossier pour l'y ranger (sur téléphone : coche-le puis « Ranger dans »). Les dossiers sont enregistrés sur cet appareil.</p>
   {#if err}<p role="alert" style="color:#ff8a8a;font-size:13px">{err}</p>{/if}
 
   <div style="display:flex;flex-direction:column;gap:12px">

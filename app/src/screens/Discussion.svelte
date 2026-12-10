@@ -75,7 +75,7 @@
   const isMine = (id: string) => id === app.me?.id
 </script>
 
-<section class="scr" style="display:flex;flex-direction:column;gap:12px;height:calc(100vh - 64px - 32px);min-height:540px;margin-bottom:-84px">
+<section class="scr" style="display:flex;flex-direction:column;gap:12px;height:calc(100dvh - 64px - 32px);min-height:480px;margin-bottom:-84px">
   <div class="call" class:off={!inThisCall} style="flex:0 0 clamp(200px,34vh,320px)">
     <div class="top">
       <div style="position:relative;min-height:220px;border-radius:var(--radius);border:1px solid var(--border);background:repeating-linear-gradient(135deg,var(--surface) 0 14px,var(--surface2) 14px 28px);display:flex;flex-direction:column;justify-content:space-between;padding:14px">
