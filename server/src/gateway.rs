@@ -17,7 +17,7 @@ use crate::{
     auth::{token_hash, user_from_token, SESSION_DAYS},
     error::{AppError, AppResult},
     models::{ClientEvent, ServerEvent, User},
-    routes::{contacts_of, ev},
+    routes::{contacts_of, ev, presence_ev},
     state::{AppState, CloseSignal, Conn, CLOSE_SESSION_REVOKED, CONN_QUEUE},
 };
 
@@ -53,10 +53,7 @@ pub async fn ws_handler(
         }
         Err(e) => return Err(e),
     };
-    let user = sqlx::query_as::<_, User>("SELECT id, username, display_name FROM users WHERE id = $1")
-        .bind(uid)
-        .fetch_one(&state.db)
-        .await?;
+    let user = crate::routes::get_user(&state, uid).await?.me();
     let session = token_hash(&q.token);
     Ok(ws.on_upgrade(move |socket| run(socket, state, user, session)))
 }
@@ -79,7 +76,8 @@ async fn run(socket: WebSocket, state: AppState, user: User, session: String) {
     let conn_id = Uuid::new_v4();
 
     let contacts = contacts_of(&state, user.id, false).await.unwrap_or_default();
-    let was_online = state.is_online(user.id);
+    state.set_presence(&user);
+    let was_online = state.visible_online(user.id);
     state.conns.entry(user.id).or_default().push(Conn {
         id: conn_id,
         session: session.clone(),
@@ -87,11 +85,16 @@ async fn run(socket: WebSocket, state: AppState, user: User, session: String) {
         close: close_tx.clone(),
     });
 
-    // Seuls mes contacts (amis, membres de mes groupes et serveurs) me sont montrés en ligne.
-    let online: Vec<Uuid> = contacts.iter().copied().filter(|u| *u == user.id || state.is_online(*u)).collect();
-    let _ = tx.try_send(ev(&ServerEvent::Hello { user: &user, online }));
-    if !was_online {
-        state.send_to_users(&contacts, &ev(&ServerEvent::Presence { user_id: user.id, online: true }));
+    // Seuls mes contacts (amis, membres de mes groupes et serveurs) me sont montrés en ligne,
+    // sauf ceux qui sont invisibles.
+    let online: Vec<Uuid> = contacts.iter().copied().filter(|u| *u == user.id || state.visible_online(*u)).collect();
+    let statuses = online
+        .iter()
+        .map(|u| (*u, state.presence.get(u).map(|p| p.0.clone()).unwrap_or_else(|| "online".into())))
+        .collect();
+    let _ = tx.try_send(ev(&ServerEvent::Hello { user: &user, online, statuses }));
+    if !was_online && state.visible_online(user.id) {
+        state.send_to_users(&contacts, &presence_ev(&state, user.id, true));
     }
 
     // Écriture : messages de la file, puis la trame de fermeture si on nous la demande.
@@ -185,7 +188,8 @@ async fn run(socket: WebSocket, state: AppState, user: User, session: String) {
     if now_offline {
         state.conns.remove_if(&user.id, |_, l| l.is_empty());
         let contacts = contacts_of(&state, user.id, false).await.unwrap_or_default();
-        state.send_to_users(&contacts, &ev(&ServerEvent::Presence { user_id: user.id, online: false }));
+        let others: Vec<Uuid> = contacts.into_iter().filter(|u| *u != user.id).collect();
+        state.send_to_users(&others, &presence_ev(&state, user.id, false));
         if revoked {
             // Plus aucune session valable (déconnexion partout, mot de passe réinitialisé) :
             // sorti de l'appel et de LiveKit, même si LiveKit le croit encore là (appareil volé…).

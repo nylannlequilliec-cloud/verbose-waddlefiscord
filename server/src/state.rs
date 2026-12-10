@@ -67,6 +67,28 @@ pub struct LiveKit {
     pub http: reqwest::Client,
 }
 
+/// Fichiers, aperçus de liens, proxy d'images et GIF.
+pub struct Media {
+    /// Dossier des fichiers envoyés (FISCORD_UPLOAD_DIR).
+    pub upload_dir: std::path::PathBuf,
+    /// Taille maximale d'un fichier, en octets (FISCORD_MAX_UPLOAD_MB).
+    pub max_upload: u64,
+    /// Clé de signature des URL du proxy d'images.
+    pub secret: Vec<u8>,
+    /// Client HTTP protégé contre le SSRF (adresses internes refusées, redirections suivies à la main).
+    pub http: reqwest::Client,
+    /// Clé de l'API Klipy (GIF). Absente : GIF désactivés.
+    pub klipy_key: Option<String>,
+    /// GIF tendance gardés 10 minutes.
+    pub trending: std::sync::Mutex<Option<(std::time::Instant, Vec<crate::gifs::Gif>)>>,
+}
+
+impl Media {
+    pub fn new(upload_dir: std::path::PathBuf, max_upload: u64, secret: Vec<u8>, klipy_key: Option<String>) -> Self {
+        Media { upload_dir, max_upload, secret, http: crate::unfurl::safe_client(), klipy_key, trending: Default::default() }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -77,6 +99,10 @@ pub struct AppState {
     /// user id -> appel en cours. Une personne est dans un seul appel à la fois.
     pub voice: Arc<DashMap<Uuid, VoiceEntry>>,
     pub livekit: Option<Arc<LiveKit>>,
+    pub media: Arc<Media>,
+    /// Statut choisi et statut personnalisé des personnes connectées (mis à jour à la connexion
+    /// et quand le profil change).
+    pub presence: Arc<DashMap<Uuid, (String, Option<crate::models::CustomStatus>)>>,
 }
 
 impl AppState {
@@ -110,6 +136,15 @@ impl AppState {
     pub fn is_online(&self, user: Uuid) -> bool {
         self.conns.get(&user).map(|l| !l.is_empty()).unwrap_or(false)
     }
+
+    /// En ligne aux yeux des autres : connecté et pas invisible.
+    pub fn visible_online(&self, user: Uuid) -> bool {
+        self.is_online(user) && self.presence.get(&user).map_or(true, |p| p.0 != "invisible")
+    }
+
+    pub fn set_presence(&self, u: &crate::models::User) {
+        self.presence.insert(u.id, (u.raw_status().to_owned(), u.stored_custom_status()));
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +159,12 @@ mod tests {
             conns: Default::default(),
             voice: Default::default(),
             livekit: None,
+            media: {
+                #[allow(deprecated)]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                Arc::new(Media::new("/tmp".into(), 1, vec![0; 32], None))
+            },
+            presence: Default::default(),
         }
     }
 

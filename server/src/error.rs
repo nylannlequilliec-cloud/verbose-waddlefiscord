@@ -19,6 +19,12 @@ pub enum AppError {
     Conflict(String),
     #[error("trop d'essais, réessaie dans quelques minutes")]
     TooMany,
+    #[error("{0}")]
+    TooLarge(String),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Upstream(String),
     #[error("erreur interne")]
     Internal(String),
 }
@@ -39,12 +45,21 @@ impl IntoResponse for AppError {
             AppError::ForbiddenMsg(_) => StatusCode::FORBIDDEN,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::TooMany => StatusCode::TOO_MANY_REQUESTS,
+            AppError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::Upstream(_) => StatusCode::BAD_GATEWAY,
             AppError::Internal(detail) => {
                 tracing::error!("internal error: {detail}");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
         (status, Json(json!({ "error": self.to_string() }))).into_response()
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(e: std::io::Error) -> Self {
+        AppError::Internal(e.to_string())
     }
 }
 

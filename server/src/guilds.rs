@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
-    models::{ServerEvent, User},
+    models::{ServerEvent, User, USER_COLS},
     routes::{ev, get_user, share_presence},
     state::AppState,
     voice::{self, End},
@@ -512,19 +512,25 @@ async fn list_members(
     Path(gid): Path<Uuid>,
 ) -> AppResult<Json<Vec<GuildMember>>> {
     guild_role(&state.db, gid, uid).await?;
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, gm.role FROM guild_members gm
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        user: User,
+        role: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {USER_COLS}, gm.role FROM guild_members gm
          JOIN users u ON u.id = gm.user_id WHERE gm.guild_id = $1
          ORDER BY CASE gm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,
-                  lower(u.display_name), u.username",
-    )
+                  lower(u.display_name), u.username"
+    ))
     .bind(gid)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(id, username, display_name, role)| GuildMember {
-                user: User { id, username, display_name },
+            .map(|Row { user, role }| GuildMember {
+                user: User { self_view: user.id == uid, ..user },
                 role: Role::parse(&role).unwrap_or(Role::Member).as_str(),
             })
             .collect(),
@@ -665,10 +671,10 @@ async fn list_bans(
 ) -> AppResult<Json<Vec<User>>> {
     require(guild_role(&state.db, gid, uid).await?, Action::ManageBans)?;
     Ok(Json(
-        sqlx::query_as::<_, User>(
-            "SELECT u.id, u.username, u.display_name FROM bans b JOIN users u ON u.id = b.user_id
-             WHERE b.guild_id = $1 ORDER BY b.created_at DESC",
-        )
+        sqlx::query_as::<_, User>(&format!(
+            "SELECT {USER_COLS} FROM bans b JOIN users u ON u.id = b.user_id
+             WHERE b.guild_id = $1 ORDER BY b.created_at DESC"
+        ))
         .bind(gid)
         .fetch_all(&state.db)
         .await?,

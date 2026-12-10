@@ -30,7 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/messages/{id}/reactions/{emoji}", put(add_reaction).delete(remove_reaction))
 }
 
-/// Remplit `reply_to` et `reactions` : 2 requêtes au total, quel que soit le nombre de messages.
+/// Remplit `reply_to`, `reactions` et `attachments` : 3 requêtes au total, quel que soit le nombre de messages.
 pub async fn hydrate(state: &AppState, msgs: &mut [Message]) -> AppResult<()> {
     if msgs.is_empty() {
         return Ok(());
@@ -66,7 +66,7 @@ pub async fn hydrate(state: &AppState, msgs: &mut [Message]) -> AppResult<()> {
     for m in msgs.iter_mut() {
         m.reactions = by_msg.remove(&m.id).unwrap_or_default();
     }
-    Ok(())
+    crate::uploads::hydrate_attachments(state, msgs).await
 }
 
 /// Un message complet (citation + réactions).
@@ -140,7 +140,11 @@ async fn edit_message(
     if author != uid {
         return Err(AppError::ForbiddenMsg("tu ne peux modifier que tes messages".into()));
     }
-    let content = check_content(&req.content)?;
+    // Un message avec pièces jointes peut n'avoir aucun texte.
+    let content = match check_content(&req.content) {
+        Err(_) if is_blank(&clean(&req.content)) && has_attachments(&state, id).await? => String::new(),
+        r => r?,
+    };
     let changed = sqlx::query("UPDATE messages SET content = $1, edited_at = now() WHERE id = $2 AND content <> $1")
         .bind(&content)
         .bind(id)
@@ -171,11 +175,25 @@ async fn delete_message(
             return Err(AppError::ForbiddenMsg("tu ne peux supprimer que tes messages".into()));
         }
     }
-    let n = sqlx::query("DELETE FROM messages WHERE id = $1").bind(id).execute(&state.db).await?.rows_affected();
+    let mut tx = state.db.begin().await?;
+    let files: Vec<Uuid> = sqlx::query_scalar("DELETE FROM uploads WHERE message_id = $1 RETURNING id")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let n = sqlx::query("DELETE FROM messages WHERE id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    crate::uploads::remove_files(&state, &files).await;
     if n > 0 {
         broadcast(&state, conv, &ServerEvent::MessageDeleted { conversation_id: conv, message_id: id }).await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn has_attachments(state: &AppState, id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM uploads WHERE message_id = $1)")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?)
 }
 
 /// Un emoji : 1 à 32 octets, sans lettres, espaces ni caractères de contrôle, et pas du simple ASCII.
