@@ -41,3 +41,34 @@ export function loadRaw<T>(key: string, fallback: T): T {
 export function save(key: string, value: unknown) {
   try { localStorage.setItem('fiscord.' + key, JSON.stringify(value)) } catch { /* plein ou désactivé */ }
 }
+
+let blipCtx: AudioContext | null = null
+/** Petit son d'arrivée (montant) ou de départ (descendant) dans un appel. */
+export function blip(up: boolean, volume = 0.08) {
+  try {
+    blipCtx ??= new AudioContext()
+    const t = blipCtx.currentTime
+    const o = blipCtx.createOscillator(), gn = blipCtx.createGain()
+    o.type = 'triangle'
+    o.frequency.setValueAtTime(up ? 520 : 780, t)
+    o.frequency.exponentialRampToValueAtTime(up ? 780 : 460, t + 0.16)
+    gn.gain.setValueAtTime(0, t)
+    gn.gain.linearRampToValueAtTime(volume, t + 0.02)
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + 0.3)
+    o.connect(gn).connect(blipCtx.destination)
+    o.start(t); o.stop(t + 0.32)
+  } catch { /* pas de son */ }
+}
+
+/** Raccourci clavier « Ctrl+Maj+KeyM » : la touche correspond-elle ? */
+export function comboMatch(e: KeyboardEvent, combo: string): boolean {
+  if (!combo) return false
+  const parts = combo.split('+')
+  const code = parts.pop()
+  return e.code === code && e.ctrlKey === parts.includes('Ctrl') && e.shiftKey === parts.includes('Maj') && e.altKey === parts.includes('Alt')
+}
+export function comboOf(e: KeyboardEvent): string | null {
+  if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(e.code)) return null
+  return [e.ctrlKey && 'Ctrl', e.shiftKey && 'Maj', e.altKey && 'Alt', e.code].filter(Boolean).join('+')
+}
+export const comboName = (c: string) => c.split('+').map((p) => p.replace(/^Key/, '').replace(/^Digit/, '')).join(' + ')

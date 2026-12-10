@@ -1,7 +1,8 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
 import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversation, type Friends, type Guild, type Message, type ServerEvent, type User, type VoiceState } from './api'
-import { THEMES, toCode, type Theme } from './theme'
-import { load, loadRaw, save, PAL } from './util'
+import { THEMES, toCode, DEFAULT_GRAD, type Theme, type Grad } from './theme'
+import { STATUS, type PresenceStatus, type ShownStatus, type CustomStatus, type Profile, type ProfilePatch } from './profile'
+import { load, loadRaw, save, PAL, blip, comboMatch } from './util'
 import { ding, notify, askPermission, ringtone, ringback } from './notify'
 // Léger : l'état des appels. Le moteur LiveKit, lui, n'est chargé qu'au premier appel.
 import { voice, MAX_USER_VOL, type Quality } from './voice.svelte'
@@ -11,7 +12,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { desktop, setCloseToTray, setGlobalPtt, onGlobalPtt, onWindowFocus, showUnread } from './desktop'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
-export type Status = 'on' | 'away' | 'dnd'
+export type Status = PresenceStatus
+/** Bruit du micro : RNNoise (WASM), celui du navigateur, ou rien. */
+export type NoiseMode = 'rnnoise' | 'browser' | 'off'
+/** Catégories de Paramètres. */
+export type SetTab = 'profil' | 'apparence' | 'anim' | 'chat' | 'voix' | 'notifs' | 'keys' | 'prive' | 'a11y' | 'avance' | 'about'
 
 export const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
 const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
@@ -35,6 +40,23 @@ export const DEFAULT_PREFS = {
   closeTray: true,
   // Appareils choisis ('' = par défaut du système), sensibilité du micro, partage d'écran.
   micDevice: '', outDevice: '', gate: false, gateDb: -50, shareQ: 'smooth' as Quality, sharePreview: false,
+  // ---- lot 2 : version des réglages (migrations), voix
+  prefsV: 0, noiseMode: (touch ? 'browser' : 'rnnoise') as NoiseMode, agc: true, inVol: 100, callSounds: true,
+  // Apparence
+  fontSize: 14, density: 'cozy' as 'cozy' | 'compact', msgGap: 6, bubbles: true, sat: 100, glass: false,
+  bgMode: 'plain' as 'plain' | 'gradient' | 'image', accentGrad: false, navGrad: false,
+  // Discussion (lus aussi par ChatPanel / MessageRow)
+  group: true, embeds: true, gifAutoplay: true, bigEmoji: true, spoilers: 'click' as 'click' | 'show', sendTyping: true,
+  // Notifications
+  notifPreview: true, guildAll: false, ringSound: true, titleBadge: true, dndSched: false, dndFrom: '23:00', dndTo: '08:00',
+  // Raccourcis
+  muteKey: 'Ctrl+Maj+KeyM', deafKey: 'Ctrl+Maj+KeyD', searchKey: true,
+  // Confidentialité (local pour l'instant)
+  friendReq: 'all' as 'all' | 'friends' | 'none', showActivity: true,
+  // Accessibilité
+  reduceMotion: false, highContrast: false, dyslexia: false, underline: false, profileFx: true,
+  // Avancé
+  devMode: false,
 }
 export type Prefs = typeof DEFAULT_PREFS
 
@@ -42,6 +64,8 @@ export const DEFAULT_LOOK = {
   themeName: 'Nuit', theme: THEMES.Nuit as Theme, code: toCode(THEMES.Nuit),
   bz: [0.2, 0.8, 0.2, 1], spd: 1, preset: 'fiscord',
   banner: 0, deco: 'neon', effect: 'spark', bio: '',
+  // lot 2 : dégradés de l'app (fond, accent, barre du haut)
+  bgGrad: DEFAULT_GRAD as Grad, accentG: DEFAULT_GRAD as Grad, navG: DEFAULT_GRAD as Grad,
 }
 
 export interface Folder { id: string; name: string; color: string; open: boolean; m: string[] }
@@ -109,7 +133,25 @@ class Store {
   alt = $state(false)
   search = $state(false)
   prof = $state(false)
-  status = $state<Status>((localStorage.getItem('fiscord.status') as Status) || 'on')
+  status = $state<Status>(({ on: 'online', away: 'idle' } as Record<string, Status>)[localStorage.getItem('fiscord.status') ?? ''] ?? (localStorage.getItem('fiscord.status') as Status) ?? 'online')
+  /** Statut perso (texte + emoji + expiration). */
+  customStatus = $state<CustomStatus | null>(loadRaw('cstatus', null))
+  /** Statut des autres (événements `presence`). */
+  presence = $state<Record<string, { status?: PresenceStatus; custom_status?: CustomStatus | null }>>({})
+  /** Profils complets déjà chargés (bannière, bio, déco…). */
+  profiles = $state<Record<string, Profile>>({})
+  /** Le serveur ne connaît pas encore les profils (404) : on n'insiste pas. */
+  profilesOff = $state(false)
+  /** Mon profil gardé sur cet appareil (serveur pas encore à jour). */
+  myLocal = $state<Partial<Profile>>({})
+  /** Carte de profil ouverte (et l'élément cliqué, pour la placer). */
+  card = $state<{ id: string; rect: { x: number; y: number; w: number; h: number } | null } | null>(null)
+  /** Catégorie ouverte dans Paramètres. */
+  setTab = $state<SetTab>('profil')
+  /** Horloge (30 s) pour les statuts perso qui expirent et le « Ne pas déranger » programmé. */
+  now = $state(Date.now())
+  /** Image de fond de l'app (data: URL, gardée à part : trop grosse pour `look`). */
+  bgImg = $state(localStorage.getItem('fiscord.bgimg') || '')
   drafts = $state<Record<string, string>>({})
   visible = $state(typeof document === 'undefined' || !document.hidden)
   /** La fenêtre a le focus (au premier plan). Sur PC, une fenêtre visible mais derrière un jeu ne l'a pas. */
@@ -164,6 +206,8 @@ class Store {
     this.screen = this.prefs.startScreen as Screen
     // Les anciennes versions avaient coupé les animations à cause du réglage Windows : on les rallume une fois.
     if (this.prefs.animV < 2) { this.prefs.anim = true; this.prefs.animV = 2 }
+    // Lot 2 : l'ancien interrupteur « Suppression du bruit » devient un mode.
+    if (this.prefs.prefsV < 1) { if (!this.prefs.noise) this.prefs.noiseMode = 'off'; this.prefs.prefsV = 1 }
     voice.onDrop = (why) => {
       if (!this.inCall) return
       // Rejoint depuis un autre appareil (même compte) : c'est lui qui est dans l'appel maintenant.
@@ -187,7 +231,16 @@ class Store {
       $effect(() => { localStorage.setItem('fiscord.status', this.status) })
       $effect(() => save('uvol', this.userVol))
       // Non-lus : titre « (3) Fiscord » et pastille sur l'icône de la barre des tâches.
-      $effect(() => { showUnread(this.me ? this.totalUnread : 0) })
+      $effect(() => { showUnread(this.me && this.prefs.titleBadge ? this.totalUnread : 0) })
+      $effect(() => save('cstatus', this.customStatus))
+      $effect(() => { try { if (this.bgImg) localStorage.setItem('fiscord.bgimg', this.bgImg); else localStorage.removeItem('fiscord.bgimg') } catch { this.toast('Image trop lourde pour être gardée') } })
+      // Sons d'arrivée / de départ dans l'appel.
+      let n = 0
+      $effect(() => {
+        const k = voice.tiles.length
+        if (this.inCall && this.prefs.callSounds && n > 0 && k !== n && voice.state === 'on') blip(k > n)
+        n = k
+      })
       // Appuyer pour parler : la voix ne part que touche tenue.
       $effect(() => voice.setTransmit(this.prefs.ptt, this.pttHeld))
       // Hors de Fiscord (en jeu), la touche est écoutée par le système ; dans Fiscord, par la page.
@@ -211,10 +264,22 @@ class Store {
         if (e.code === this.prefs.pttKey && this.prefs.ptt && this.inCall && !e.repeat && !this.capturingKey) this.pttHeld = true
       }, true)
       window.addEventListener('keyup', (e) => { if (e.code === this.prefs.pttKey && this.pttHeld) this.pttHeld = false }, true)
+      // Raccourcis : couper le micro / le son (pendant un appel).
+      window.addEventListener('keydown', (e) => {
+        if (this.capturingKey || !this.inCall) return
+        if (comboMatch(e, this.prefs.muteKey)) { e.preventDefault(); this.toggleMic() }
+        else if (comboMatch(e, this.prefs.deafKey)) { e.preventDefault(); this.toggleDeaf() }
+      })
+      setInterval(() => {
+        this.now = Date.now()
+        const cs = this.customStatus
+        if (cs?.expires_at && Date.parse(cs.expires_at) <= this.now) this.customStatus = null
+      }, 30000)
       onGlobalPtt((down) => { if (this.prefs.ptt && this.inCall) this.pttHeld = down })
       // Bouton retour Android / souris : revient à l'écran précédent au lieu de quitter.
       history.replaceState({ screen: this.screen }, '')
       window.addEventListener('popstate', (e) => {
+        if (this.card) { this.card = null; history.pushState({ screen: this.screen }, ''); return }
         if (this.search || this.prof) { this.search = false; this.prof = false; history.pushState({ screen: this.screen }, ''); return }
         const s = (e.state?.screen as Screen) ?? 'dis'
         this.screen = s
@@ -299,6 +364,8 @@ class Store {
     this.folders = loadRaw('folders.' + me.id, [])
     this.favs = loadRaw('favs.' + me.id, {})
     this.look = load('look.' + me.id, { ...DEFAULT_LOOK })
+    this.adoptMe(me)
+    this.myLocal = loadRaw('profile.' + me.id, null) ?? {}
     // Le temps réel d'abord (en parallèle du chargement) : ce qui arrive pendant ce temps n'est pas perdu.
     // Un seul chargement complet au démarrage ; le suivant n'aura lieu qu'après une vraie coupure.
     this.connectGateway()
@@ -515,6 +582,7 @@ class Store {
   }
 
   sendTyping() {
+    if (!this.prefs.sendTyping) return
     const c = this.activeConv
     if (c) this.gw?.send({ type: 'typing', conversation_id: c })
   }
@@ -566,7 +634,7 @@ class Store {
       if (watching) this.markRead(m.conversation_id)
       else if (!fromMe) {
         ch.unread = (ch.unread || 0) + 1
-        if (this.mentionsMe(m.content)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
+        if (this.prefs.guildAll || this.mentionsMe(m.content)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
       }
       return
     }
@@ -586,9 +654,9 @@ class Store {
 
   /** Son + notification système (si l'app est en arrière-plan). */
   private ping(title: string, body: string) {
-    if (this.status === 'dnd') return
+    if (this.quiet) return
     if (this.prefs.sounds) ding()
-    if (this.prefs.notifs && !this.attending) notify(title, body.slice(0, 140))
+    if (this.prefs.notifs && !this.attending) notify(title, this.prefs.notifPreview ? body.slice(0, 140) : 'Nouveau message')
   }
 
   private onEvent(e: ServerEvent) {
@@ -601,9 +669,15 @@ class Store {
         if (this.helloSeen) this.reload(true)
         this.helloSeen = true
         break
-      case 'presence':
-        this.online = { ...this.online, [e.user_id]: e.online }
+      case 'presence': {
+        const p = e as typeof e & { status?: PresenceStatus; custom_status?: CustomStatus | null }
+        this.online = { ...this.online, [p.user_id]: p.online }
+        if (p.status !== undefined || p.custom_status !== undefined) {
+          const cur = this.presence[p.user_id] ?? {}
+          this.presence[p.user_id] = { status: p.status ?? cur.status, custom_status: p.custom_status !== undefined ? p.custom_status : cur.custom_status }
+        }
         break
+      }
       case 'message_created':
         this.addMessage(e.message)
         break
@@ -639,7 +713,9 @@ class Store {
       case 'user_updated': {
         const u = e.user
         this.users = this.users.map((x) => (x.id === u.id ? u : x))
-        if (this.me?.id === u.id) this.me = u
+        if (this.me?.id === u.id) { this.me = u; this.adoptMe(u) }
+        if (this.profiles[u.id]) this.profiles[u.id] = { ...this.profiles[u.id], ...u }
+        if (u.status !== undefined || u.custom_status !== undefined) this.presence[u.id] = { status: u.status, custom_status: u.custom_status }
         this.convs = this.convs.map((c) => ({ ...c, members: c.members.map((m) => (m.id === u.id ? u : m)) }))
         break
       }
@@ -680,6 +756,8 @@ class Store {
 
   // ---------- navigation
   go(s: Screen) {
+    // Une seule place pour tous les réglages : « Profil » = Paramètres > Mon profil.
+    if (s === 'pro') { this.setTab = 'profil'; s = 'set' }
     if (s !== this.screen) history.pushState({ screen: s }, '')
     this.screen = s
     this.search = false
@@ -814,7 +892,7 @@ class Store {
       this.pttHeld = false
       if (this.deaf) { this.deaf = false; this.mic = this.micBeforeDeaf }
       await voice.connect(t, {
-        mic: this.mic, noise: this.prefs.noise, echo: this.prefs.echo, volume: this.prefs.outVol / 100,
+        mic: this.mic, noise: this.prefs.noiseMode, echo: this.prefs.echo, agc: this.prefs.agc, gain: this.prefs.inVol / 100, volume: this.prefs.outVol / 100,
         micDevice: devices.pick('in', this.prefs.micDevice), outDevice: canPickOutput ? devices.pick('out', this.prefs.outDevice) : '',
         gate: this.prefs.gate, gateDb: this.prefs.gateDb, ptt: this.prefs.ptt,
       })
@@ -937,12 +1015,12 @@ class Store {
   }
 
   private incoming(conv: string, from: string) {
-    if (from === this.me?.id || (this.inCall && this.callConv === conv) || this.status === 'dnd') return
+    if (from === this.me?.id || (this.inCall && this.callConv === conv) || this.quiet) return
     // Déjà dans l'appel sur un autre appareil : rien ne sonne ici.
     if (this.me && this.inRoom(conv).includes(this.me.id)) return
     this.dismissRing()
     this.ring = { conv, from }
-    if (this.prefs.sounds) this.stopRing = ringtone()
+    if (this.prefs.sounds && this.prefs.ringSound) this.stopRing = ringtone()
     const who = this.user(from)?.display_name ?? 'Quelqu\'un'
     if (!this.attending && this.prefs.notifs) notify(`${who} t'appelle`, this.callName(conv))
     this.ringTimer = setTimeout(() => this.dismissRing(), 30000)
@@ -967,6 +1045,150 @@ class Store {
     const c = this.convs.find((x) => !x.is_group && x.members.some((m) => m.id === userId))
     if (c) { this.go('dis'); await this.openConv(c.id); return }
     try { await this.startConversation([userId]) } catch (x) { this.go('con'); this.toast((x as Error).message) }
+  }
+
+  // ---------- voix : traitement du micro (lot 2)
+  /** Réduction de bruit, écho, gain auto, volume du micro : appliqués tout de suite en appel. */
+  setVoiceProc(patch: Partial<Pick<Prefs, 'noiseMode' | 'echo' | 'agc' | 'inVol'>>) {
+    Object.assign(this.prefs, patch)
+    const p = this.prefs
+    voice.setProcessing({ noise: p.noiseMode, echo: p.echo, agc: p.agc, gain: p.inVol / 100 })
+  }
+
+  // ---------- statut & profils (lot 2)
+  /** Silence : « Ne pas déranger », ou dans la plage programmée. */
+  get quiet(): boolean {
+    if (this.status === 'dnd') return true
+    if (!this.prefs.dndSched) return false
+    const d = new Date(this.now), m = d.getHours() * 60 + d.getMinutes()
+    const t = (s: string) => { const [h, mn] = s.split(':').map(Number); return (h || 0) * 60 + (mn || 0) }
+    const a = t(this.prefs.dndFrom), b = t(this.prefs.dndTo)
+    return a <= b ? m >= a && m < b : m >= a || m < b
+  }
+  /** Ce que les autres voient de quelqu'un (moi : mon vrai choix, « invisible » compris). */
+  statusOf(id: string | undefined): ShownStatus {
+    if (!id) return 'offline'
+    if (id === this.me?.id) return this.link === 'on' ? this.status : 'offline'
+    if (!this.online[id]) return 'offline'
+    const s = this.presence[id]?.status ?? this.people[id]?.status ?? 'online'
+    return s === 'invisible' ? 'offline' : s
+  }
+  statusColor(id: string | undefined) { return STATUS[this.statusOf(id)][0] }
+  /** Statut perso encore valide. */
+  customOf(id: string | undefined): CustomStatus | null {
+    if (!id) return null
+    const cs = id === this.me?.id ? this.customStatus : this.presence[id]?.custom_status !== undefined ? this.presence[id].custom_status : this.people[id]?.custom_status
+    if (!cs || (!cs.text && !cs.emoji)) return null
+    if (cs.expires_at && Date.parse(cs.expires_at) <= this.now) return null
+    if (id !== this.me?.id && this.statusOf(id) === 'offline') return null
+    return cs
+  }
+  /** Infos de profil reçues du serveur sur moi. */
+  private adoptMe(u: User) {
+    if (u.status) this.status = u.status
+    if (u.custom_status !== undefined) this.customStatus = u.custom_status
+  }
+  setStatus(s: Status) {
+    this.status = s
+    this.api.updateProfile({ status: s }).catch(() => { /* ancien serveur : gardé ici */ })
+  }
+  setCustomStatus(cs: CustomStatus | null) {
+    this.customStatus = cs && (cs.text.trim() || cs.emoji) ? { ...cs, text: cs.text.trim().slice(0, 128) } : null
+    this.api.updateProfile({ custom_status: this.customStatus }).catch(() => {})
+  }
+  fileUrl(rel: string | null | undefined) { return this.api.fileUrl(rel) }
+  /** Ouvre la carte de profil de quelqu'un, près de l'élément cliqué (bas de l'écran sur téléphone). */
+  openProfile(userId: string, anchor?: Element | null) {
+    // Re-clic sur ce qui vient de fermer la carte (clic « à côté ») : on la laisse fermée.
+    if (this.lastClose.id === userId && Date.now() - this.lastClose.t < 350) return
+    const r = anchor?.getBoundingClientRect()
+    this.card = { id: userId, rect: r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null }
+    this.search = false; this.prof = false
+    this.loadProfile(userId)
+  }
+  private lastClose = { id: '', t: 0 }
+  closeProfile() { if (this.card) this.lastClose = { id: this.card.id, t: Date.now() }; this.card = null }
+  private asked = new Set<string>()
+  /** Profil complet de quelqu'un, chargé une fois (pour sa déco d'avatar par exemple). */
+  wantProfile(id: string) {
+    if (this.profilesOff || this.asked.has(id) || !this.me) return
+    this.asked.add(id)
+    this.loadProfile(id)
+  }
+  async loadProfile(id: string) {
+    if (this.profilesOff) return
+    try {
+      const p = await this.api.profile(id)
+      this.profiles[id] = p
+      if (p.status !== undefined || p.custom_status !== undefined) this.presence[id] = { status: p.status ?? this.presence[id]?.status, custom_status: p.custom_status ?? null }
+    } catch (x) {
+      // Mon propre profil introuvable = le serveur ne connaît pas encore les profils.
+      if (x instanceof ApiError && (x.status === 404 || x.status === 405) && id === this.me?.id) this.profilesOff = true
+    }
+  }
+  /** Profil à afficher : celui du serveur, sinon le mien enregistré sur cet appareil. */
+  profileOf(id: string): Profile | null {
+    const u = this.people[id]
+    const p = this.profiles[id]
+    if (id === this.me?.id) {
+      return { ...this.myLocal, ...(p ?? {}), ...(this.me as User) } as Profile
+    }
+    return p ? { ...p, ...(u ?? {}) } : u ? { ...u } : null
+  }
+  async saveProfile(patch: ProfilePatch): Promise<boolean> {
+    const id = this.me?.id
+    if (!id) return false
+    try {
+      const r = await this.api.updateProfile(patch)
+      const next = r && typeof r === 'object' && 'id' in r ? r : { ...(this.profiles[id] ?? this.me), ...patch }
+      this.profiles[id] = next as Profile
+      if (r && 'id' in r) this.me = { ...this.me!, ...r }
+      this.profilesOff = false
+      this.myLocal = {}
+      save('profile.' + id, null)
+      return true
+    } catch (x) {
+      // Bannière avec arrêts / forme (champs en plus) refusée par un serveur strict : on renvoie sans.
+      if (x instanceof ApiError && x.status === 400 && patch.banner?.kind === 'gradient' && (patch.banner.stops || patch.banner.shape)) {
+        const { stops: _s, shape: _f, ...plain } = patch.banner
+        return this.saveProfile({ ...patch, banner: plain })
+      }
+      if (x instanceof ApiError && (x.status === 404 || x.status === 405)) {
+        // Serveur pas encore à jour : gardé sur cet appareil (visible par moi seul).
+        this.myLocal = { ...this.myLocal, ...patch } as Partial<Profile>
+        save('profile.' + id, this.myLocal)
+        this.toast('Serveur pas encore à jour : profil gardé sur cet appareil')
+        return true
+      }
+      throw x
+    }
+  }
+  uploadImage(blob: Blob, name: string) { return this.api.upload(blob, name) }
+  /** Ouvre Paramètres sur une catégorie. */
+  openSettings(tab: SetTab) { this.setTab = tab; this.go('set') }
+
+  // ---------- réglages : remise à zéro, export / import, cache (lot 2)
+  resetSettings() {
+    this.prefs = { ...DEFAULT_PREFS, prefsV: 1, animV: 2 }
+    this.look = { ...DEFAULT_LOOK }
+    this.bgImg = ''
+  }
+  exportSettings(): string { return JSON.stringify({ fiscord: 1, prefs: this.prefs, look: this.look }, null, 2) }
+  importSettings(json: string) {
+    const d = JSON.parse(json) as { fiscord?: number; prefs?: Partial<Prefs>; look?: Partial<typeof DEFAULT_LOOK> }
+    if (!d || d.fiscord !== 1) throw new Error('Ce fichier ne vient pas de Fiscord')
+    const keep = <T extends object>(base: T, inc: object | undefined) =>
+      Object.fromEntries(Object.entries(base).map(([k, v]) => [k, inc && k in inc && typeof (inc as Record<string, unknown>)[k] === typeof v ? (inc as Record<string, unknown>)[k] : v])) as T
+    this.prefs = keep(this.prefs, d.prefs)
+    this.look = keep(this.look, d.look)
+  }
+  clearCache() {
+    this.msgs = {}
+    this.profiles = {}
+    this.asked.clear()
+    this.profilesOff = false
+    this.recent = []
+    this.reload(true)
   }
 
   // ---------- dossiers de contacts (sur cet appareil, par compte)

@@ -1,132 +1,242 @@
 <script lang="ts">
+  // Paramètres > Mon profil : l'éditeur, avec l'aperçu exact de la carte que voient les autres.
   import { app } from '../lib/store.svelte'
-  import { THEMES, BANNERS, toCode, parseThemeCode, contrast } from '../lib/theme'
-  import { ini } from '../lib/util'
+  import { DEFAULT_GRAD, type Grad } from '../lib/theme'
+  import { untrack } from 'svelte'
+  import { DECOS, EFFECTS, TEMPLATES, MAX_CODE, toWebp, type Banner, type Profile, type ProfilePatch } from '../lib/profile'
+  import ProfileBody from '../components/ProfileBody.svelte'
+  import GradientEditor from '../components/GradientEditor.svelte'
+  import CodeEditor from '../components/CodeEditor.svelte'
+  import Avatar from '../components/Avatar.svelte'
+  import Deco from '../components/Deco.svelte'
+  import Effect from '../components/Effect.svelte'
 
-  let dname = $state(app.me?.display_name ?? '')
-  let nameMsg = $state('')
-  let codeMsg = $state('')
-  let codeOk = $state(true)
-  const SPARKS = [6, 18, 27, 39, 48, 57, 66, 74, 85, 93].map((x, i) => ({ x, d: (i * 0.37) % 3.2 }))
-  const DECOS = [['none', 'Aucune'], ['neon', 'Anneau néon'], ['halo', 'Halo'], ['orbit', 'Orbite']]
-  const EFFECTS = [['none', 'Aucun'], ['spark', 'Étincelles'], ['aurora', 'Aurore']]
-
-  async function saveName(e: Event) {
-    e.preventDefault()
-    try { await app.rename(dname); nameMsg = 'Pseudo enregistré' } catch (x) { nameMsg = (x as Error).message }
+  type Draft = Required<Pick<Profile, 'bio' | 'pronouns' | 'deco' | 'effect' | 'custom_deco_code' | 'custom_effect_code' | 'custom_banner_code'>> & {
+    display_name: string; accent: string; banner: Banner | null; avatar_url: string | null; avatar_id?: string | null
   }
-  let curPw = $state('')
-  let newPw = $state('')
-  let newPw2 = $state('')
-  let pwMsg = $state('')
-  let pwOk = $state(false)
-  let pwBusy = $state(false)
-  let confirmAll = $state(false)
-
-  async function savePw(e: Event) {
-    e.preventDefault()
-    pwOk = false
-    if (newPw.length < 8) { pwMsg = 'Le nouveau mot de passe doit faire au moins 8 caractères'; return }
-    if (newPw !== newPw2) { pwMsg = 'Les deux mots de passe ne correspondent pas'; return }
-    pwBusy = true
-    try {
-      await app.changePassword(curPw, newPw)
-      pwOk = true; pwMsg = 'Mot de passe changé. Tes autres appareils ont été déconnectés.'
-      curPw = newPw = newPw2 = ''
-    } catch (x) { pwMsg = (x as Error).message } finally { pwBusy = false }
-  }
-
-  function applyCode() {
-    const { theme, ignored } = parseThemeCode(app.look.code, app.look.theme)
-    const c1 = contrast(theme.text, theme.bg), c2 = contrast(theme.text, theme.surface)
-    if ((c1 !== null && c1 < 3) || (c2 !== null && c2 < 3)) {
-      codeOk = false
-      codeMsg = 'Refusé : le texte serait illisible (contraste trop faible entre text et bg/surface)'
-      return
+  function fromProfile(): Draft {
+    const p = app.me ? app.profileOf(app.me.id) : null
+    // Bannière en dégradé : toujours avec arrêts et forme (comme l'éditeur la renvoie).
+    let banner = p?.banner ?? null
+    if (banner?.kind === 'gradient') { const g = toGrad(banner); banner = { kind: 'gradient', colors: g.stops.map((s) => s.c), angle: g.angle, stops: g.stops.map((s) => Math.round(s.p)), shape: g.type } }
+    return {
+      display_name: app.me?.display_name ?? '', bio: p?.bio ?? app.look.bio ?? '', pronouns: p?.pronouns ?? '',
+      accent: p?.accent ?? '#ff6b4a', banner, avatar_url: p?.avatar_url ?? null,
+      deco: p?.deco ?? app.look.deco ?? 'none', effect: p?.effect ?? app.look.effect ?? 'none',
+      custom_deco_code: p?.custom_deco_code ?? '', custom_effect_code: p?.custom_effect_code ?? '', custom_banner_code: p?.custom_banner_code ?? '',
     }
-    app.look.theme = theme
-    app.look.themeName = 'Perso'
-    codeOk = !ignored.length
-    codeMsg = ignored.length ? 'Ignoré : ' + ignored.join(', ') : 'Thème appliqué'
   }
-  function resetCode() {
-    app.look.theme = THEMES.Nuit; app.look.themeName = 'Nuit'; app.look.code = toCode(THEMES.Nuit)
-    codeOk = true; codeMsg = 'Thème remis à zéro'
+  let base = $state(fromProfile())
+  let d = $state(fromProfile())
+  // Le profil arrive du serveur après coup : on recharge le brouillon s'il n'a pas été touché.
+  $effect(() => { const p = app.me && app.profiles[app.me.id]; if (p && untrack(() => !dirty)) untrack(resetFrom) })
+  function resetFrom() { base = fromProfile(); d = fromProfile(); bannerMode = d.banner?.kind ?? 'none'; grad = toGrad(d.banner) }
+  $effect(() => { if (app.me) app.loadProfile(app.me.id) })
+  const dirty = $derived(JSON.stringify(d) !== JSON.stringify(base))
+
+  // Bannière en dégradé : on garde un Grad pour l'éditeur.
+  function toGrad(b: Banner | null): Grad {
+    if (b?.kind !== 'gradient') return structuredClone(DEFAULT_GRAD)
+    const n = b.colors.length
+    return { type: b.shape ?? 'linear', angle: b.angle ?? 135, stops: b.colors.map((c, i) => ({ c, p: b.stops?.[i] ?? (n > 1 ? (i / (n - 1)) * 100 : 0) })) }
   }
+  let grad = $state(untrack(() => toGrad(d.banner)))
+  let bannerMode = $state<'none' | 'gradient' | 'image'>(untrack(() => d.banner?.kind ?? 'none'))
+  $effect(() => {
+    if (bannerMode !== 'gradient') return
+    const st = [...grad.stops].sort((a, b) => a.p - b.p)
+    d.banner = { kind: 'gradient', colors: st.map((s) => s.c), angle: grad.angle, stops: st.map((s) => Math.round(s.p)), shape: grad.type }
+  })
+  $effect(() => { if (bannerMode === 'none') d.banner = null })
+
+  // Aperçu du code : mis à jour 300 ms après la frappe (l'iframe se recharge à chaque changement).
+  let codeTab = $state<'deco' | 'effect' | 'banner'>('deco')
+  let live = $state(untrack(() => ({ deco: d.custom_deco_code, effect: d.custom_effect_code, banner: d.custom_banner_code })))
+  $effect(() => {
+    const v = { deco: d.custom_deco_code, effect: d.custom_effect_code, banner: d.custom_banner_code }
+    const t = setTimeout(() => (live = v), 300)
+    return () => clearTimeout(t)
+  })
+  const CODE_KEY = { deco: 'custom_deco_code', effect: 'custom_effect_code', banner: 'custom_banner_code' } as const
+  const CODE_LABEL = { deco: "Décoration d'avatar", effect: 'Effet de profil', banner: 'Bannière' }
+
+  let avatarPreview = $state<string | undefined>(undefined)
+  const preview = $derived({
+    ...(app.me ? app.profileOf(app.me.id) : {}), ...d,
+    avatar_url: d.avatar_url, custom_deco_code: live.deco, custom_effect_code: live.effect, custom_banner_code: live.banner,
+  } as Profile)
+
+  let busy = $state('')
+  let msg = $state('')
+  async function pickImage(kind: 'avatar' | 'banner', e: Event) {
+    const f = (e.currentTarget as HTMLInputElement).files?.[0]
+    ;(e.currentTarget as HTMLInputElement).value = ''
+    if (!f) return
+    if (!/^image\//.test(f.type)) { app.toast('Choisis une image'); return }
+    busy = kind
+    try {
+      const blob = kind === 'avatar' ? await toWebp(f, 512, 1) : await toWebp(f, 1200, 3)
+      const local = URL.createObjectURL(blob)
+      if (kind === 'avatar') avatarPreview = local
+      const up = await app.uploadImage(blob, kind + '.webp')
+      if (kind === 'avatar') { d.avatar_id = up.id; d.avatar_url = up.url }
+      else { bannerMode = 'image'; d.banner = { kind: 'image', upload_id: up.id, url: up.url } }
+    } catch (x) {
+      avatarPreview = undefined
+      app.toast('Envoi impossible : ' + (x as Error).message)
+    } finally { busy = '' }
+  }
+  function removeAvatar() { d.avatar_id = null; d.avatar_url = null; avatarPreview = undefined }
+
+  async function save() {
+    busy = 'save'; msg = ''
+    try {
+      if (d.display_name.trim() && d.display_name !== base.display_name) await app.rename(d.display_name.trim())
+      const patch: ProfilePatch = {}
+      for (const k of ['bio', 'pronouns', 'accent', 'deco', 'effect', 'custom_deco_code', 'custom_effect_code', 'custom_banner_code'] as const) {
+        if (d[k] !== base[k]) (patch as Record<string, unknown>)[k] = k.startsWith('custom') ? d[k].slice(0, MAX_CODE) : d[k]
+      }
+      if (JSON.stringify(d.banner) !== JSON.stringify(base.banner)) patch.banner = d.banner
+      if (d.avatar_id !== undefined && d.avatar_url !== base.avatar_url) patch.avatar_id = d.avatar_id
+      if (Object.keys(patch).length) await app.saveProfile(patch)
+      // Ce qui reste aussi sur cet appareil (anciennes versions).
+      app.look.bio = d.bio; app.look.deco = d.deco; app.look.effect = d.effect
+      base = structuredClone($state.snapshot(d))
+      msg = 'Profil enregistré'
+    } catch (x) { msg = (x as Error).message } finally { busy = '' }
+  }
+  function cancel() { d = structuredClone($state.snapshot(base)); bannerMode = d.banner?.kind ?? 'none'; grad = toGrad(d.banner); avatarPreview = undefined }
 </script>
 
-<section class="scr" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
-  <div style="flex:1 1 340px;max-width:420px;display:flex;flex-direction:column;gap:12px">
-    <div class="card flat" style="position:relative;overflow:hidden;padding-bottom:18px">
-      {#if app.look.effect === 'spark'}<div aria-hidden="true" style="position:absolute;inset:0;pointer-events:none">{#each SPARKS as k (k.x)}<span class="spk" style="left:{k.x}%;animation-delay:{k.d}s"></span>{/each}</div>{/if}
-      {#if app.look.effect === 'aurora'}<div aria-hidden="true" style="position:absolute;inset:0;pointer-events:none"><span class="blob" style="left:-40px;top:120px;background:var(--accent)"></span><span class="blob" style="right:-60px;top:200px;background:#38e1ff;animation-delay:-3s"></span></div>{/if}
-      <div style="height:120px;background:{BANNERS[app.look.banner][1]};transition:background .5s"></div>
-      <div style="position:relative;padding:0 18px;margin-top:-44px;display:flex;align-items:flex-end;gap:12px">
-        <span class:halo={app.look.deco === 'halo'} style="position:relative;width:88px;height:88px;border-radius:50%">
-          {#if app.look.deco === 'neon'}<span class="neon"></span>{/if}
-          {#if app.look.deco === 'orbit'}<span class="orbit"></span>{/if}
-          <span style="position:relative;width:88px;height:88px;border-radius:50%;display:grid;place-items:center;font:700 32px 'Space Grotesk',sans-serif;background:#c9cddb;color:#0d0e12;border:5px solid var(--surface)">{ini(dname || 'Toi')}</span>
-        </span>
+<div class="ped">
+  <div class="pvw">
+    <h3 class="lbl">Aperçu (ce que voient les autres)</h3>
+    <ProfileBody p={preview} preview avatarSrc={avatarPreview} />
+    {#if dirty || msg}
+      <div class="savebar" class:on={dirty}>
+        {#if dirty}<span>Modifications pas encore enregistrées</span>{:else}<span role="status">{msg}</span>{/if}
+        {#if dirty}<button class="btn ghost" onclick={cancel}>Annuler</button><button class="btn pr" onclick={save} disabled={!!busy}>{busy === 'save' ? 'Un instant…' : 'Enregistrer'}</button>{/if}
       </div>
-      <div style="position:relative;padding:10px 18px 0;display:flex;flex-direction:column;gap:4px">
-        <h1 style="margin:0;font:700 24px 'Space Grotesk',sans-serif">{dname}</h1>
-        <p style="margin:0;font-size:13px;color:var(--muted)">@{app.me?.username}</p>
-        <p style="margin:8px 0 0;font-size:14px;line-height:1.5;white-space:pre-line">{app.look.bio}</p>
+    {/if}
+  </div>
+
+  <div class="grid">
+    <section class="card flat box">
+      <h3>Identité</h3>
+      <label class="fl"><span>Pseudo affiché</span><input class="field" bind:value={d.display_name} maxlength="32"></label>
+      <label class="fl"><span>Pronoms</span><input class="field" bind:value={d.pronouns} maxlength="40" placeholder="il/lui, elle/elle, iel…"></label>
+      <label class="fl"><span>Bio <small>{d.bio.length}/190</small></span><textarea class="field ta" bind:value={d.bio} maxlength="190" rows="3" placeholder="Quelques mots sur toi"></textarea></label>
+    </section>
+
+    <section class="card flat box">
+      <h3>Avatar</h3>
+      <div class="row">
+        <Avatar name={d.display_name || 'Toi'} seed={app.me?.id ?? ''} id={app.me?.id} size={72} font={24} deco="none" src={avatarPreview ?? (d.avatar_url ? app.fileUrl(d.avatar_url) : undefined)} />
+        <div class="col">
+          <label class="btn pr file">{busy === 'avatar' ? 'Envoi…' : 'Changer l\'avatar'}<input type="file" accept="image/*" onchange={(e) => pickImage('avatar', e)} hidden></label>
+          {#if d.avatar_url || avatarPreview}<button class="btn ghost" onclick={removeAvatar}>Retirer</button>{/if}
+          <small>Recadré en carré, envoyé en WebP (512 px max).</small>
+        </div>
       </div>
-    </div>
-    <form onsubmit={saveName} style="display:flex;flex-direction:column;gap:8px">
-      <label for="fz-name" style="font-size:13px;font-weight:600;color:var(--muted)">Pseudo affiché (visible par tes potes)</label>
-      <span style="display:flex;gap:8px">
-        <input id="fz-name" bind:value={dname} maxlength="32" style="flex:1;height:44px;border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
-        <button class="btn" type="submit" style="background:var(--accent);color:var(--on-accent)">Enregistrer</button>
+      <h3 style="margin-top:6px">Couleur d'accent du profil</h3>
+      <div class="row"><input type="color" bind:value={d.accent} aria-label="Couleur d'accent du profil" class="cpick"><code>{d.accent}</code></div>
+    </section>
+
+    <section class="card flat box wide">
+      <h3>Bannière</h3>
+      <span class="segs">
+        {#each [['none', 'Couleur du profil'], ['gradient', 'Dégradé'], ['image', 'Image']] as [k, l] (k)}<button class="seg" class:on={bannerMode === k} onclick={() => (bannerMode = k as typeof bannerMode)}>{l}</button>{/each}
       </span>
-      {#if nameMsg}<span class="msg" style="font-size:13px;color:var(--muted)">{nameMsg}</span>{/if}
-    </form>
-    <label for="fz-bio" style="font-size:13px;font-weight:600;color:var(--muted)">Bio (sur cet appareil pour l'instant)</label>
-    <textarea id="fz-bio" bind:value={app.look.bio} maxlength="160" rows="3" placeholder="Quelques mots sur toi" style="border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:10px 14px;font:14px Inter,sans-serif;resize:vertical"></textarea>
-    <form class="card flat" onsubmit={savePw} style="padding:14px;display:flex;flex-direction:column;gap:8px">
-      <h2 style="margin:0 0 4px;font-size:15px">Sécurité</h2>
-      <input class="field" type="password" autocomplete="current-password" placeholder="Mot de passe actuel" aria-label="Mot de passe actuel" bind:value={curPw} required>
-      <input class="field" type="password" autocomplete="new-password" placeholder="Nouveau mot de passe (8 caractères min.)" aria-label="Nouveau mot de passe" bind:value={newPw} required minlength="8">
-      <input class="field" type="password" autocomplete="new-password" placeholder="Confirmer le nouveau mot de passe" aria-label="Confirmer le nouveau mot de passe" bind:value={newPw2} required>
-      <button class="btn" type="submit" disabled={pwBusy} style="align-self:flex-start;background:var(--accent);color:var(--on-accent)">{pwBusy ? 'Un instant…' : 'Changer le mot de passe'}</button>
-      {#if pwMsg}<span role="status" style="font-size:13px;color:{pwOk ? 'var(--ok)' : 'var(--danger)'}">{pwMsg}</span>{/if}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
-        <button class="btn" type="button" onclick={() => app.logout()} style="background:var(--surface2);color:var(--text)">Se déconnecter</button>
-        {#if confirmAll}
-          <button class="btn" type="button" onclick={() => app.logout(true)} style="background:var(--danger);color:#fff">Oui, tout déconnecter</button>
-          <button class="btn" type="button" onclick={() => (confirmAll = false)} style="background:var(--surface2);color:var(--text)">Annuler</button>
-        {:else}
-          <button class="btn" type="button" onclick={() => (confirmAll = true)} style="background:var(--surface2);color:var(--danger)">Déconnecter tous mes appareils</button>
-        {/if}
+      {#if bannerMode === 'gradient'}<GradientEditor bind:value={grad} label="Bannière" height={84} />
+      {:else if bannerMode === 'image'}
+        <label class="btn pr file" style="align-self:flex-start">{busy === 'banner' ? 'Envoi…' : 'Choisir une image'}<input type="file" accept="image/*" onchange={(e) => pickImage('banner', e)} hidden></label>
+        <small>Recadrée en 3:1, WebP 1200 px max.</small>
+      {/if}
+    </section>
+
+    <section class="card flat box wide">
+      <h3>Décoration d'avatar</h3>
+      <div class="picks">
+        {#each DECOS as [k, l] (k)}
+          <button class="pick" class:on={d.deco === k} onclick={() => (d.deco = k)} aria-pressed={d.deco === k}>
+            <span class="mini">{#if k !== 'none' && k !== 'custom'}<Deco kind={k} size={40} />{/if}<span class="dot0">{k === 'custom' ? '</>' : ''}</span></span>{l}
+          </button>
+        {/each}
       </div>
-    </form>
-  </div>
-  <div style="flex:999 1 420px;min-width:0;display:flex;flex-direction:column;gap:18px">
-    <div><p style="margin:0 0 12px;font-size:12px;color:var(--muted)">Bannière, décoration, effet et thème sont visibles seulement par toi pour l'instant.</p><h2 style="margin:0 0 10px;font-size:15px">Bannière</h2><div style="display:flex;gap:10px;flex-wrap:wrap">
-      {#each BANNERS as [name, css], i (name)}<button class="card" class:sel={app.look.banner === i} onclick={() => (app.look.banner = i)} aria-label="Bannière {name}" style="width:96px;height:52px;cursor:pointer;background:{css};padding:0"></button>{/each}
-    </div></div>
-    <div><h2 style="margin:0 0 10px;font-size:15px">Décoration d'avatar</h2><div style="display:flex;gap:8px;flex-wrap:wrap">
-      {#each DECOS as [v, label] (v)}<button class="pill" class:on={app.look.deco === v} onclick={() => (app.look.deco = v)}>{label}</button>{/each}
-    </div></div>
-    <div><h2 style="margin:0 0 10px;font-size:15px">Effet de profil</h2><div style="display:flex;gap:8px;flex-wrap:wrap">
-      {#each EFFECTS as [v, label] (v)}<button class="pill" class:on={app.look.effect === v} onclick={() => (app.look.effect = v)}>{label}</button>{/each}
-    </div></div>
-    <div><h2 style="margin:0 0 10px;font-size:15px">Thème de l'app</h2><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px">
-      {#each Object.entries(THEMES) as [name, t] (name)}
-        <button class="card" class:sel={app.look.themeName === name} onclick={() => { app.look.theme = t; app.look.themeName = name; app.look.code = toCode(t); codeMsg = '' }} style="cursor:pointer;padding:8px;background:{t.surface};color:{t.text};font:600 13px Inter,sans-serif;display:flex;flex-direction:column;gap:8px;align-items:stretch">
-          <span style="height:40px;border-radius:8px;background:{t.bg};display:flex;align-items:flex-end;padding:6px;gap:4px"><span style="width:28px;height:8px;border-radius:4px;background:{t.accent}"></span><span style="width:16px;height:8px;border-radius:4px;background:{t.muted}"></span></span>{name}
-        </button>
-      {/each}
-    </div></div>
-    <div class="card flat" style="padding:14px;display:flex;flex-direction:column;gap:10px">
-      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap"><h2 style="margin:0;font-size:15px"><label for="fz-code">Thème codable</label></h2><span style="font-size:12px;color:var(--muted)">Variables : bg, surface, surface2, border, field, text, muted, accent, on-accent, radius</span></div>
-      <textarea id="fz-code" bind:value={app.look.code} rows="9" spellcheck="false" style="border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:12px 14px;font:13px/1.6 'JetBrains Mono',monospace;resize:vertical"></textarea>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-        <button class="btn" onclick={applyCode} style="background:var(--accent);color:var(--on-accent)">Appliquer</button>
-        <button class="btn" onclick={resetCode} style="background:var(--surface2);color:var(--text)">Réinitialiser</button>
-        {#key codeMsg}<span class="msg" style="font-size:13px;color:{codeOk ? 'var(--ok)' : 'var(--danger)'}">{codeMsg}</span>{/key}
+    </section>
+
+    <section class="card flat box wide">
+      <h3>Effet de profil</h3>
+      <div class="picks">
+        {#each EFFECTS as [k, l] (k)}
+          <button class="pick fxp" class:on={d.effect === k} onclick={() => (d.effect = k)} aria-pressed={d.effect === k}>
+            <span class="mini sq">{#if k !== 'none' && k !== 'custom'}<Effect kind={k} />{/if}{#if k === 'custom'}<b>&lt;/&gt;</b>{/if}</span>{l}
+          </button>
+        {/each}
       </div>
-    </div>
+    </section>
+
+    <section class="card flat box full">
+      <div class="ch">
+        <h3>Code perso <small>HTML + CSS, sans JavaScript · affiché dans un bac à sable, sans accès à Internet (images en data: seulement)</small></h3>
+        <span class="segs">{#each ['deco', 'effect', 'banner'] as const as k (k)}<button class="seg" class:on={codeTab === k} onclick={() => (codeTab = k)}>{CODE_LABEL[k]}</button>{/each}</span>
+      </div>
+      <div class="cw">
+        <div class="cl">
+          <CodeEditor bind:value={d[CODE_KEY[codeTab]]} label="Code : {CODE_LABEL[codeTab]}" />
+          <div class="row">
+            <button class="btn ghost" onclick={() => (d[CODE_KEY[codeTab]] = TEMPLATES[codeTab])}>Modèle de départ</button>
+            <button class="btn ghost" onclick={() => (d[CODE_KEY[codeTab]] = '')}>Vider</button>
+            {#if codeTab === 'deco' && d.deco !== 'custom'}<button class="btn pr" onclick={() => (d.deco = 'custom')}>Utiliser comme décoration</button>{/if}
+            {#if codeTab === 'effect' && d.effect !== 'custom'}<button class="btn pr" onclick={() => (d.effect = 'custom')}>Utiliser comme effet</button>{/if}
+          </div>
+        </div>
+        <p class="hint">
+          {#if codeTab === 'deco'}La zone fait 130 % de l'avatar, l'avatar est au centre. Choisis « Mon code » dans Décoration pour l'afficher.
+          {:else if codeTab === 'effect'}Couvre toute la carte de profil. Choisis « Mon code » dans Effet pour l'afficher.
+          {:else}Posé par-dessus la bannière (dégradé ou image). Vide = rien.{/if}
+          Les animations CSS (@keyframes) marchent ; les scripts, liens externes et @import sont retirés.
+        </p>
+      </div>
+    </section>
   </div>
-</section>
+</div>
+
+<style>
+  .ped{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+  .pvw{flex:0 0 330px;max-width:100%;position:sticky;top:0;display:flex;flex-direction:column;gap:10px}
+  .lbl{margin:0;font-size:12px;color:var(--muted);font-weight:600}
+  .grid{flex:1 1 480px;min-width:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:14px;align-items:start}
+  .box{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+  .wide{grid-column:span 2}
+  .full{grid-column:1/-1}
+  h3{margin:0;font-size:15px}
+  h3 small{display:block;font-weight:500;font-size:12px;color:var(--muted);margin-top:2px}
+  .fl{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:var(--muted)}
+  .fl small{font-weight:500;float:right}
+  .ta{height:auto;padding:10px 14px;resize:vertical;font:14px Inter,sans-serif}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .col{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+  small{font-size:12px;color:var(--muted)}
+  .btn.pr{background:var(--accent);color:var(--on-accent)}
+  .btn.ghost{background:var(--surface2);color:var(--text)}
+  .file{display:inline-flex;align-items:center;cursor:pointer}
+  .cpick{width:52px;height:40px;border:0;padding:0;background:none;cursor:pointer}
+  code{font:13px 'JetBrains Mono',monospace;color:var(--muted)}
+  .segs{display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:12px;flex-wrap:wrap;align-self:flex-start}
+  .picks{display:flex;gap:8px;flex-wrap:wrap}
+  .pick{display:flex;flex-direction:column;align-items:center;gap:8px;width:96px;padding:10px 6px;border-radius:14px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font:600 12px Inter,sans-serif;cursor:pointer;transition:transform calc(.25s*var(--spd)) var(--ease),border-color .2s}
+  .pick:hover{transform:translateY(-3px)}
+  .pick.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+  .mini{position:relative;width:40px;height:40px;border-radius:50%;isolation:isolate;display:grid;place-items:center}
+  .dot0{position:relative;z-index:1;width:40px;height:40px;border-radius:50%;background:#c9cddb;color:#0d0e12;display:grid;place-items:center;font:700 11px 'JetBrains Mono',monospace}
+  .mini.sq{width:72px;height:44px;border-radius:10px;background:var(--bg);overflow:hidden;color:var(--muted)}
+  .ch{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+  .cw{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+  .cl{flex:3 1 380px;min-width:0;display:flex;flex-direction:column;gap:8px}
+  .hint{flex:1 1 200px;margin:0;font-size:13px;color:var(--muted);line-height:1.5}
+  .savebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-radius:14px;background:var(--surface);border:1px solid var(--border);font-size:13px;animation:up calc(.4s*var(--spd)) var(--ease) both}
+  .savebar.on{border-color:var(--accent)}
+  .savebar span{flex:1 1 140px}
+  @media(max-width:760px){.wide{grid-column:auto}.pvw{position:static;flex-basis:100%}}
+</style>

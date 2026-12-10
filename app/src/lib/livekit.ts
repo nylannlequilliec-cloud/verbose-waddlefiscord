@@ -7,7 +7,8 @@ import {
 } from 'livekit-client'
 import type { VoiceTicket } from './api'
 import { canPickOutput, micErrorText } from './devices.svelte'
-import { QUALITY, boost, MAX_USER_VOL, type Voice, type Quality, type StreamInfo, type ConnectOpts } from './voice.svelte'
+import { QUALITY, boost, MAX_USER_VOL, type Voice, type Quality, type StreamInfo, type ConnectOpts, type MicProc } from './voice.svelte'
+import type { MicProcessor } from './rnnoise'
 
 const CODEC: VideoCodec = 'h264'
 
@@ -89,6 +90,10 @@ export class Engine {
   private ptt = false
   private pttHeld = false
   private offRestart: (() => void) | null = null
+  /** Traitement du micro voulu (RNNoise, gain…). Appliqué à chaque nouvelle piste micro. */
+  private proc: MicProc = { noise: 'browser', echo: true, agc: true, gain: 1 }
+  /** Les changements de processeur passent un par un. */
+  private procQ: Promise<void> = Promise.resolve()
 
   constructor(private ui: Voice) {}
 
@@ -102,13 +107,17 @@ export class Engine {
     this.gate.db = o.gateDb
     this.ptt = o.ptt
     this.pttHeld = false
+    this.proc = { noise: o.noise, echo: o.echo, agc: o.agc, gain: o.gain }
+    ui.procError = ''
+    ui.noiseActive = ''
     const room = new Room({
       adaptiveStream: true,
       dynacast: true,
       // Son des autres mixé par Web Audio (PC) : volume par personne jusqu'à 200 %.
       webAudioMix: boost,
       audioCaptureDefaults: {
-        noiseSuppression: o.noise, echoCancellation: o.echo, autoGainControl: true,
+        // RNNoise remplace la réduction du navigateur (les deux à la fois abîment la voix).
+        noiseSuppression: o.noise === 'browser', echoCancellation: o.echo, autoGainControl: o.agc,
         // « exact » (Chrome ignore « ideal » pour le micro). S'il a été débranché entre-temps,
         // setMic retente tout seul avec celui par défaut.
         deviceId: o.micDevice ? { exact: o.micDevice } : undefined,
@@ -257,6 +266,58 @@ export class Engine {
     }
     this.syncGate()
     this.applyTransmit()
+    if (t) this.applyProcessor()
+  }
+
+  /**
+   * Réglages du micro changés en plein appel. Réduction du navigateur / écho / gain auto : la piste
+   * est rouverte avec les nouvelles contraintes. RNNoise et volume : processeur posé, retiré ou ajusté.
+   */
+  setProcessing(o: MicProc) {
+    const before = this.proc
+    this.proc = o
+    const r = this.room
+    if (!r) return
+    const browserNs = o.noise === 'browser'
+    const d = r.options.audioCaptureDefaults
+    if (d) { d.noiseSuppression = browserNs; d.echoCancellation = o.echo; d.autoGainControl = o.agc }
+    const t = this.micTrack()
+    if (t && ((before.noise === 'browser') !== browserNs || before.echo !== o.echo || before.agc !== o.agc)) {
+      this.procQ = this.procQ.then(() => t.restartTrack({ ...d, noiseSuppression: browserNs, echoCancellation: o.echo, autoGainControl: o.agc })
+        .then(() => { this.syncGate(); this.applyTransmit() }).catch(() => {}))
+    }
+    this.applyProcessor()
+  }
+
+  /** Pose (ou enlève) le processeur du micro selon `proc`. Sans effet s'il est déjà bon. */
+  private applyProcessor() {
+    this.procQ = this.procQ.then(async () => {
+      const t = this.micTrack()
+      if (!t) return
+      const { noise, gain } = this.proc
+      const want = noise === 'rnnoise' || Math.abs(gain - 1) > 0.01
+      const cur = t.getProcessor() as MicProcessor | undefined
+      try {
+        if (!want) { if (cur) await t.stopProcessor() }
+        else if (cur?.name === 'fiscord-mic' && cur.rnnoise === (noise === 'rnnoise')) cur.setGain(gain)
+        else {
+          const { MicProcessor } = await import('./rnnoise')
+          await t.setProcessor(new MicProcessor(noise === 'rnnoise', gain))
+        }
+        this.ui.noiseActive = noise
+        this.ui.procError = ''
+      } catch (e) {
+        console.warn('Traitement du micro impossible', e)
+        // RNNoise indisponible (pas d'AudioWorklet / WASM bloqué) : réduction du navigateur à la place.
+        this.ui.procError = 'Réduction forte indisponible ici : celle du navigateur est utilisée.'
+        this.ui.noiseActive = 'browser'
+        if (t.getProcessor()) await t.stopProcessor().catch(() => {})
+        if (noise === 'rnnoise') await t.restartTrack({ ...this.room?.options.audioCaptureDefaults, noiseSuppression: true }).catch(() => {})
+      }
+      // La piste envoyée a changé : porte de bruit et appuyer-pour-parler suivent.
+      this.syncGate()
+      this.applyTransmit()
+    })
   }
 
   private syncGate() {

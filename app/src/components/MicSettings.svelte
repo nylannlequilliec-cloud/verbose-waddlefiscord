@@ -28,7 +28,7 @@
     try {
       const id = devices.pick('in', app.prefs.micDevice)
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { deviceId: id ? { exact: id } : undefined, noiseSuppression: app.prefs.noise, echoCancellation: app.prefs.echo, autoGainControl: true },
+        audio: { deviceId: id ? { exact: id } : undefined, noiseSuppression: app.prefs.noiseMode !== 'off', echoCancellation: app.prefs.echo, autoGainControl: app.prefs.agc },
       })
     } catch (e) {
       err = micErrorText((e as Error).name, (e as Error).message)

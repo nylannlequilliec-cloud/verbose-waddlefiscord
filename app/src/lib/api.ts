@@ -1,5 +1,10 @@
 // Client du serveur Fiscord : REST pour les actions, WebSocket (« gateway ») pour le temps réel.
-export interface User { id: string; username: string; display_name: string }
+export interface User {
+  id: string; username: string; display_name: string
+  /** Profils (lot 2), absents sur un ancien serveur. avatar_url est relatif (« /files/… »). */
+  avatar_url?: string | null; accent?: string | null
+  status?: import('./profile').PresenceStatus; custom_status?: import('./profile').CustomStatus | null
+}
 export interface Message {
   id: string; conversation_id: string; author_id: string; content: string; created_at: string
   /** Chat riche (absents sur un ancien serveur). */
@@ -186,6 +191,28 @@ export class Api {
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')
+  }
+
+  // ---------- profils (lot 2)
+  /** Adresse complète d'un fichier du serveur (« /files/… » → https://serveur/files/…). */
+  fileUrl(rel: string | null | undefined): string {
+    if (!rel) return ''
+    return /^(https?:|data:|blob:)/i.test(rel) ? rel : this.base + (rel.startsWith('/') ? '' : '/') + rel
+  }
+  profile(id: string) { return this.req<import('./profile').Profile>('GET', `/api/users/${id}/profile`) }
+  updateProfile(patch: import('./profile').ProfilePatch) { return this.req<import('./profile').Profile | null>('PATCH', '/api/me/profile', patch) }
+  /** Envoie une image (corps brut) : avatar ou bannière. */
+  async upload(blob: Blob, filename: string): Promise<import('./profile').Upload> {
+    let res: Response
+    try {
+      res = await fetch(this.base + '/api/uploads', {
+        method: 'POST', body: blob,
+        headers: { 'Content-Type': blob.type || 'application/octet-stream', 'X-Filename': encodeURIComponent(filename), ...(this.token ? { Authorization: 'Bearer ' + this.token } : {}) },
+      })
+    } catch { throw new ApiError(0, 'Pas de connexion au serveur. Vérifie ton réseau.') }
+    const data = await res.json().catch(() => null)
+    if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? STATUS_FR[res.status] ?? `Erreur ${res.status}`)
+    return data as import('./profile').Upload
   }
 }
 

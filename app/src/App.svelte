@@ -1,6 +1,13 @@
 <script lang="ts">
   import { app } from './lib/store.svelte'
-  import { KEYS, isLight } from './lib/theme'
+  import { KEYS, isLight, saturate, mix, gradCss } from './lib/theme'
+  import ProfileCard from './components/ProfileCard.svelte'
+  // Police « dyslexie » : chargée seulement si l'option est activée.
+  $effect(() => { if (app.prefs.dyslexia) import('@fontsource/opendyslexic/400.css') })
+  // Paramètres (éditeur de profil, dégradés, studio…) : chargés à la première ouverture.
+  const loadSettings = () => import('./screens/Parametres.svelte')
+  let settingsMod = $state<Awaited<ReturnType<typeof loadSettings>> | null>(null)
+  $effect(() => { if ((app.screen === 'set' || app.screen === 'pro') && !settingsMod) loadSettings().then((m) => (settingsMod = m)) })
   import Header from './components/Header.svelte'
   import CallDock from './components/CallDock.svelte'
   import Ring from './components/Ring.svelte'
@@ -10,8 +17,6 @@
   import Discussion from './screens/Discussion.svelte'
   import Contacts from './screens/Contacts.svelte'
   import Communautes from './screens/Communautes.svelte'
-  import Profil from './screens/Profil.svelte'
-  import Parametres from './screens/Parametres.svelte'
 
   updater.start()
   let booting = $state(!!app.token)
@@ -24,15 +29,31 @@
   if (app.token) boot()
 
   const light = $derived(isLight(app.look.theme.bg))
+  /** Thème + réglages d'apparence (saturation, contraste élevé, dégradés, taille du texte…). */
+  const theme = $derived.by(() => {
+    const f = app.prefs.sat / 100
+    const t = Object.fromEntries(KEYS.map((k) => [k, k === 'radius' ? app.look.theme[k] : saturate(app.look.theme[k], f)])) as Record<string, string>
+    if (app.prefs.highContrast) {
+      t.muted = mix(t.muted, t.text, 0.45); t.border = mix(t.border, t.text, 0.35); t.field = mix(t.field, t.text, 0.4)
+    }
+    return t
+  })
   const rootVars = $derived(
-    KEYS.map((k) => `--${k}:${app.look.theme[k]}`).join(';') +
-      `;--ease:cubic-bezier(${app.look.bz.join(',')});--spd:${app.prefs.anim ? app.look.spd : 0.001}` +
-      `;--danger:${light ? '#b42318' : '#ff8a8a'};--ok:${light ? '#17713f' : '#5fd08a'};--radius:${app.prefs.radius}px`,
+    KEYS.map((k) => `--${k}:${theme[k]}`).join(';') +
+      `;--ease:cubic-bezier(${app.look.bz.join(',')});--spd:${app.prefs.anim ? app.look.spd * (app.prefs.reduceMotion ? 0.6 : 1) : 0.001}` +
+      `;--danger:${light ? '#b42318' : '#ff8a8a'};--ok:${light ? '#17713f' : '#5fd08a'};--radius:${app.prefs.radius}px` +
+      `;--accent-bg:${app.prefs.accentGrad ? gradCss(app.look.accentG) : 'var(--accent)'};--nav-bg:${app.prefs.navGrad ? gradCss(app.look.navG) : 'var(--surface)'}` +
+      `;--chat-fs:${app.prefs.fontSize}px;--msg-gap:${app.prefs.msgGap}px`,
   )
+  const bgLayer = $derived(app.prefs.bgMode === 'gradient' ? gradCss(app.look.bgGrad)
+    : app.prefs.bgMode === 'image' && app.bgImg ? `linear-gradient(color-mix(in srgb,var(--bg) 55%,transparent),color-mix(in srgb,var(--bg) 55%,transparent)),center/cover no-repeat url("${app.bgImg}")` : '')
 </script>
 
-<div class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
-  style="{rootVars};height:var(--vh,100dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)">
+<div class="fz" class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
+  class:dense={app.prefs.density === 'compact'} class:flatmsg={!app.prefs.bubbles} class:glass={app.prefs.glass} class:calm={app.prefs.reduceMotion}
+  class:dys={app.prefs.dyslexia} class:ul={app.prefs.underline} class:agrad={app.prefs.accentGrad}
+  style="{rootVars};isolation:isolate;height:var(--vh,100dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)">
+  {#if bgLayer}<div class="appbg" aria-hidden="true" style="background:{bgLayer}"></div>{/if}
   {#if !app.me && desktopApp}
     <!-- Pas de barre du haut avant la connexion : bande pour déplacer la fenêtre + boutons. -->
     <div data-tauri-drag-region style="height:48px;flex-shrink:0;display:flex;justify-content:flex-end;align-items:center;padding:0 10px"><WinCtl /></div>
@@ -45,11 +66,11 @@
         {#if app.screen === 'dis'}<Discussion />
         {:else if app.screen === 'con'}<Contacts />
         {:else if app.screen === 'com'}<Communautes />
-        {:else if app.screen === 'pro'}<Profil />
-        {:else}<Parametres />{/if}
+        {:else if settingsMod}<settingsMod.default />{:else}<p style="color:var(--muted)">Chargement…</p>{/if}
       {/key}
     </main>
     <Ring />
+    <ProfileCard />
     {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
     <div style="flex:1;display:grid;place-items:center;color:var(--muted)">Connexion…</div>
@@ -66,3 +87,27 @@
     <Login />
   {/if}
 </div>
+
+<style>
+  .appbg{position:absolute;inset:0;z-index:-1;pointer-events:none;animation:bgin calc(.8s*var(--spd)) var(--ease) both}
+  @keyframes bgin{from{opacity:0;transform:scale(1.04)}to{opacity:1;transform:none}}
+  /* Accent en dégradé : onglets, interrupteurs, boutons d'accent. */
+  :global(.agrad .tab.on),:global(.agrad .nb.on),:global(.agrad .pill.on),:global(.agrad .seg.on),:global(.agrad .sw.on),:global(.agrad [style*="background:var(--accent)"]){background:var(--accent-bg)!important}
+  /* Messages : taille du texte, espacement, densité, style à plat. */
+  :global(.fz .msgs .bub){font-size:var(--chat-fs)!important}
+  :global(.fz .msgs){gap:var(--msg-gap)!important}
+  :global(.dense .msgs .bub){padding:4px 10px!important;line-height:1.35!important}
+  :global(.dense .msgs .mrow.first){margin-top:3px!important}
+  :global(.flatmsg .msgs .bub){background:transparent!important;border-color:transparent!important;color:var(--text)!important;padding-left:2px!important;padding-right:2px!important}
+  :global(.flatmsg .msgs .me){flex-direction:row!important}
+  :global(.flatmsg .msgs .me .mcol){align-items:flex-start!important}
+  :global(.flatmsg .msgs .me>span:first-child){display:block!important}
+  /* Effet verre (surtout joli avec un fond en dégradé ou une image). */
+  :global(.glass header){background:color-mix(in srgb,var(--surface) 68%,transparent)!important;backdrop-filter:blur(16px) saturate(1.3)}
+  :global(.glass .card){background:color-mix(in srgb,var(--surface) 76%,transparent);backdrop-filter:blur(12px)}
+  /* Accessibilité */
+  :global(.dys),:global(.dys *:not(code):not(kbd):not(textarea):not(.fz-face)){font-family:OpenDyslexic,Inter,sans-serif!important;letter-spacing:.02em;word-spacing:.1em}
+  :global(.ul a){text-decoration:underline!important}
+  :global(.calm .card:hover),:global(.calm .btn:hover),:global(.calm .tab:hover),:global(.calm .nb:hover),:global(.calm .chip:hover),:global(.calm .pill:hover){transform:none!important}
+  :global(.calm .neon),:global(.calm .orbit),:global(.calm .halo),:global(.calm .spk),:global(.calm .blob),:global(.calm .bn){animation:none!important}
+</style>

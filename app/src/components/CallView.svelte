@@ -204,7 +204,7 @@
         onpointerdown={(e) => pressStart(e, t.id, t.me)} onpointermove={pressMove} onpointerup={pressEnd} onpointercancel={pressEnd} onpointerleave={pressEnd}
         aria-haspopup={t.me ? undefined : 'menu'}
         title={t.screen ? (t.me ? 'Voir l\'aperçu de ton écran' : 'Voir son écran (clic droit : son volume)') : t.me ? 'Toi' : name(t.id) + ' · clic droit ou appui long : son volume'}>
-        <Avatar name={name(t.id)} seed={t.id} size={40} border={0} />
+        <Avatar name={name(t.id)} seed={t.id} size={40} border={0} onclick={(e) => app.openProfile(t.id, e.currentTarget as Element)} label="Profil de {t.me ? 'toi' : name(t.id)}" />
         <span class="tn">{t.me ? 'Toi' : name(t.id)}</span>
         {#if t.muted}<span class="tm" aria-label="micro coupé" title="Micro coupé"><Icon name="mic" size={12} /></span>{/if}
         {#if t.screen}<span class="ts" title="Partage son écran"><Icon name="screen" size={12} /></span>{/if}

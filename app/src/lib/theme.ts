@@ -75,3 +75,51 @@ export function contrast(a: string, b: string): number | null {
   if (la === null || lb === null) return null
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
+
+// ---------- Dégradés (éditeur multi-arrêts) et couleurs dérivées
+export type GradKind = 'linear' | 'radial' | 'conic'
+export interface Grad { type: GradKind; angle: number; stops: { c: string; p: number }[] }
+
+export function gradCss(g: Grad): string {
+  const st = [...g.stops].sort((a, b) => a.p - b.p).map((s) => `${s.c} ${Math.round(s.p)}%`).join(',')
+  if (g.type === 'radial') return `radial-gradient(circle at 50% 50%,${st})`
+  if (g.type === 'conic') return `conic-gradient(from ${g.angle}deg at 50% 50%,${st})`
+  return `linear-gradient(${g.angle}deg,${st})`
+}
+const g = (type: GradKind, angle: number, ...cs: string[]): Grad =>
+  ({ type, angle, stops: cs.map((c, i) => ({ c, p: cs.length > 1 ? (i / (cs.length - 1)) * 100 : 0 })) })
+export const GRADS: [string, Grad][] = [
+  ['Corail', g('linear', 120, '#ff6b4a', '#ff9a6b', '#ffd36b')],
+  ['Aube', g('linear', 120, '#ff7a3d', '#ff6fa8', '#ffd36b')],
+  ['Lagon', g('linear', 160, '#0f2b3a', '#1f8a8a', '#6fd3c1')],
+  ['Forêt', g('linear', 160, '#1f6b45', '#3fbf7f')],
+  ['Braise', g('linear', 180, '#3d1a0d', '#ff7a3d')],
+  ['Nuit', g('radial', 0, '#2a2e39', '#0d0e12')],
+  ['Tournesol', g('conic', 0, '#ffd36b', '#ff6b4a', '#ffd36b')],
+  ['Menthe', g('linear', 45, '#b5e07a', '#6fd3c1')],
+]
+export const DEFAULT_GRAD: Grad = GRADS[0][1]
+export const gradColors = (x: Grad) => [...x.stops].sort((a, b) => a.p - b.p).map((s) => s.c)
+
+const hex6 = (c: string) => {
+  const m = c.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})([0-9a-f]{2})?$/i)
+  if (!m) return null
+  return m[1].length === 3 ? [...m[1]].map((x) => x + x).join('') : m[1]
+}
+/** Change la saturation d'une couleur #hex (f = 1 : inchangée). Les autres formats passent tels quels. */
+export function saturate(c: string, f: number): string {
+  const h = hex6(c)
+  if (!h || f === 1) return c
+  const [r, gg, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))
+  const l = 0.299 * r + 0.587 * gg + 0.114 * b
+  const x = (v: number) => Math.max(0, Math.min(255, Math.round(l + (v - l) * f))).toString(16).padStart(2, '0')
+  return '#' + x(r) + x(gg) + x(b)
+}
+/** Texte lisible sur une couleur d'accent. */
+export const onColor = (c: string) => ((luminance(c) ?? 0) > 0.45 ? '#15171e' : '#ffffff')
+/** Mélange deux couleurs #hex (t = 0 : a, 1 : b). */
+export function mix(a: string, b: string, t: number): string {
+  const ha = hex6(a), hb = hex6(b)
+  if (!ha || !hb) return a
+  return '#' + [0, 2, 4].map((i) => Math.round(parseInt(ha.slice(i, i + 2), 16) * (1 - t) + parseInt(hb.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('')
+}
