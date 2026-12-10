@@ -12,9 +12,22 @@
   let kbd = $state(false)
   let el = $state<HTMLDivElement>()
 
-  const show = $derived(app.prefs.dockTab && app.inCall && !(app.screen === 'dis' && app.conv === app.callConv))
+  // Cachée là où la vue d'appel est déjà affichée (la discussion de l'appel, ou le serveur du salon vocal).
+  const visibleHere = $derived((app.screen === 'dis' && app.conv === app.callConv)
+    || (app.screen === 'com' && !!app.currentGuild?.channels.some((c) => c.id === app.callConv)))
+  const show = $derived(app.prefs.dockTab && app.inCall && !visibleHere)
   const open = $derived(show && (hover || pinned || kbd))
-  const name = $derived(app.convName(app.convs.find((c) => c.id === app.callConv)))
+  const name = $derived(app.callName())
+  const isChannel = $derived(!app.convs.some((c) => c.id === app.callConv))
+  function back() {
+    const id = app.callConv
+    if (!id) return
+    if (isChannel) {
+      const g = app.guilds.find((x) => x.channels.some((c) => c.id === id))
+      app.go('com')
+      if (g && app.guild !== g.id) app.pickGuild(g.id)
+    } else { app.go('dis'); app.openConv(id) }
+  }
 
   function closeAll() {
     hover = false; pinned = false; kbd = false
@@ -35,7 +48,7 @@
   onfocusout={(e) => { if (!el?.contains(e.relatedTarget as Node)) kbd = false }}
   onkeydown={(e) => { if (e.key === 'Escape') closeAll() }}>
   <div class="cpanel" inert={!open}>
-    <button onclick={() => { app.go('dis'); if (app.callConv) app.openConv(app.callConv); closeAll() }} aria-label="Retourner à l'appel {name}" style="all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 6px;border-radius:10px">
+    <button onclick={() => { back(); closeAll() }} aria-label="Retourner à l'appel {name}" style="all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 6px;border-radius:10px">
       <span class="live"></span>
       <span style="display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:600;color:#e9fff1">{name}</span><span style="font-size:12px;color:#8ef0b4">En appel · clique pour y retourner</span></span>
     </button>

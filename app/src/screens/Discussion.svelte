@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte'
   import Avatar from '../components/Avatar.svelte'
   import ChatPanel from '../components/ChatPanel.svelte'
+  import CallView from '../components/CallView.svelte'
   import { copyText } from '../lib/notify'
 
   let err = $state('')
@@ -14,6 +15,8 @@
 
   const conv = $derived(app.current)
   const canManage = $derived(!!conv && conv.is_group && !conv.is_default)
+  const here = $derived(!!conv && app.inCall && app.callConv === conv.id)
+  const inside = $derived(conv ? app.inRoom(conv.id) : [])
   const addable = $derived(conv ? app.friends.friends.filter((f) => !conv.members.some((m) => m.id === f.id)) : [])
 
   $effect(() => { app.conv; menu = false; panel = ''; err = '' })
@@ -60,7 +63,13 @@
           </span>
           <div style="flex:1"></div>
           {#if app.link === 'off'}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
-          <button class="btn" disabled title="Les appels vocaux arrivent dans une prochaine mise à jour" style="background:var(--surface2);color:var(--muted);display:flex;align-items:center;gap:8px;cursor:not-allowed"><Icon name="phone" size={18} sw={2.2} /><span class="hide-sm">Appels bientôt</span></button>
+          {#if !here}
+            <button class="btn" class:ringing={inside.length > 0} onclick={() => app.joinCall(conv.id)} disabled={app.joining === conv.id}
+              aria-label={inside.length ? `Rejoindre l'appel (${inside.length} dedans)` : 'Appeler'}
+              style="background:{inside.length ? '#2f9e5c' : 'var(--accent)'};color:#fff;display:flex;align-items:center;gap:8px">
+              <Icon name="phone" size={18} sw={2.2} /><span class="hide-sm">{app.joining === conv.id ? 'Connexion…' : inside.length ? `Rejoindre (${inside.length})` : 'Appeler'}</span>
+            </button>
+          {/if}
           {#if canManage}
             <button class="nb" onclick={() => (menu = !menu)} aria-expanded={menu} aria-label="Options du groupe" title="Options du groupe" style="font-size:20px;font-weight:700">⋯</button>
           {/if}
@@ -92,6 +101,7 @@
           </div>
         {/if}
         {#if err}<p role="alert" style="margin:0;padding:8px 14px;font-size:13px;color:var(--danger)">{err}</p>{/if}
+        {#if here}<CallView />{/if}
         <ChatPanel convId={conv.id} />
       {:else}
         <div class="scr" style="margin:auto;padding:24px;max-width:420px;display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center">

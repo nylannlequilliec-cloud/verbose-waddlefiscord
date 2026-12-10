@@ -4,6 +4,7 @@
   import Icon from '../components/Icon.svelte'
   import Avatar from '../components/Avatar.svelte'
   import ChatPanel from '../components/ChatPanel.svelte'
+  import CallView from '../components/CallView.svelte'
   import { ini, col } from '../lib/util'
   import { copyText } from '../lib/notify'
   import type { Member, Invite, User, Role } from '../lib/api'
@@ -45,6 +46,8 @@
   const isOwner = $derived(g?.my_role === 'owner')
   const textChans = $derived(g?.channels.filter((c) => c.kind === 'text') ?? [])
   const voiceChans = $derived(g?.channels.filter((c) => c.kind === 'voice') ?? [])
+  /** Je suis dans un salon vocal de ce serveur : on montre l'appel au-dessus du salon texte. */
+  const myVoice = $derived(app.inCall ? voiceChans.find((c) => c.id === app.callConv) : undefined)
   const ROLE: Record<Role, string> = { owner: 'Propriétaire', admin: 'Admin', member: 'Membre' }
   const AGES: [number | null, string][] = [[3600, '1 heure'], [86400, '1 jour'], [7 * 86400, '7 jours'], [null, 'Jamais']]
 
@@ -260,9 +263,17 @@
           <span class="gcat">Salons vocaux</span>
           {#each voiceChans as c (c.id)}
             <span class="gchan-row">
-              <button class="gchan" disabled title="Les salons vocaux arrivent avec les appels">🔊 {c.name} <span class="soon">bientôt</span></button>
+              <button class="gchan" class:on={app.callConv === c.id} onclick={() => app.joinCall(c.id)} disabled={app.joining === c.id}
+                aria-label="Salon vocal {c.name}{app.inRoom(c.id).length ? `, ${app.inRoom(c.id).length} dedans` : ''}" title={app.callConv === c.id ? 'Tu es dedans' : 'Rejoindre'}>🔊 {c.name}{#if app.joining === c.id}<span class="soon">…</span>{/if}</button>
               {#if isAdmin}<button class="gpen" onclick={() => (chEdit = { id: c.id, name: c.name, topic: c.topic })} aria-label="Modifier le salon {c.name}" title="Modifier">✎</button>{/if}
             </span>
+            {#if app.inRoom(c.id).length}
+              <span class="vin">
+                {#each app.inRoom(c.id) as uid (uid)}
+                  <span class="vwho"><Avatar name={app.user(uid)?.display_name ?? '?'} seed={uid} size={20} font={9} border={0} /><span>{app.user(uid)?.display_name ?? '…'}</span></span>
+                {/each}
+              </span>
+            {/if}
           {/each}
         {/if}
       </nav>
@@ -281,6 +292,10 @@
             </span>
             {#if err}<p role="alert" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
           </form>
+        {/if}
+        {#if myVoice}
+          <div style="display:flex;align-items:center;gap:8px;padding:8px 14px 0"><span class="live"></span><b style="font-size:14px">🔊 {myVoice.name}</b></div>
+          <CallView />
         {/if}
         {#if ch?.conversation_id}
           <div style="display:flex;align-items:baseline;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);min-width:0">
@@ -347,6 +362,9 @@
   .ghead{display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0}
   .gpanel{padding:14px;display:flex;flex-direction:column;gap:10px;flex-shrink:0;max-height:55%}
   .gbody{flex:1;min-height:0;display:flex;gap:10px}
+  .vin{display:flex;flex-direction:column;gap:2px;padding:0 0 4px 22px}
+  .vwho{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);min-width:0}
+  .vwho span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .gchans{width:210px;flex-shrink:0;padding:10px 8px;display:flex;flex-direction:column;gap:2px;overflow-y:auto}
   .gcat{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:8px 8px 4px}
   .gchan-row{display:flex;align-items:center}
@@ -370,6 +388,8 @@
     .gchans{width:auto;flex-direction:row;align-items:center;overflow-x:auto;overflow-y:hidden;padding:6px;flex:0 0 auto}
     .gcat{display:none}
     .gchan{flex:0 0 auto;max-width:180px}
+    .vin{flex-direction:row;padding:0;flex:0 0 auto}
+    .vwho span{display:none}
     .gmembers{position:absolute;inset:0;width:auto;z-index:5;box-shadow:0 20px 40px rgba(0,0,0,.5)}
     .ghead .btn{padding:0 12px}
     .gpanel{max-height:70%}

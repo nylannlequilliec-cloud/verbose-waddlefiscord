@@ -15,6 +15,9 @@ services:
     environment:
       DATABASE_URL: postgres://fiscord:${POSTGRES_PASSWORD}@postgres:5432/fiscord
       FISCORD_INVITE_CODE: ${FISCORD_INVITE_CODE}
+      LIVEKIT_URL: wss://livekit.mission-poilus.cloud
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
     depends_on: [postgres]
     labels:
       - traefik.enable=true
@@ -22,6 +25,33 @@ services:
       - traefik.http.routers.fiscord.entrypoints=websecure
       - traefik.http.routers.fiscord.tls.certresolver=letsencrypt
       - traefik.http.services.fiscord.loadbalancer.server.port=8080
+
+  # Serveur média des appels : le son et l'écran passent par lui, pas par le serveur Fiscord.
+  # Signalisation en HTTPS via Traefik ; le média passe en direct par 7882/udp (ou 7881/tcp si l'UDP est bloqué).
+  livekit:
+    image: livekit/livekit-server:v1.14
+    restart: unless-stopped
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: false
+          node_ip: 186.240.157.68
+        keys:
+          ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
+        logging:
+          level: info
+    ports:
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.livekit.rule=Host(`livekit.mission-poilus.cloud`)
+      - traefik.http.routers.livekit.entrypoints=websecure
+      - traefik.http.routers.livekit.tls.certresolver=letsencrypt
+      - traefik.http.services.livekit.loadbalancer.server.port=7880
 
 volumes:
   pgdata:

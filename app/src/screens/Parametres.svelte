@@ -2,6 +2,7 @@
   import { app, touch, type Prefs } from '../lib/store.svelte'
   import { PRESETS } from '../lib/theme'
   import { askPermission } from '../lib/notify'
+  import { voice } from '../lib/voice.svelte'
 
   type Item = { k: keyof Prefs; label: string; hint: string; type: 't' | 's' | 'r'; min?: number; max?: number; step?: number; unit?: string; opts?: [string, string][] }
   // « soon » : réglage enregistré mais pas encore branché (arrive avec la fonction concernée).
@@ -16,6 +17,11 @@
       { k: 'typing', label: 'Indicateur « écrit… »', hint: "Montrer quand quelqu'un écrit", type: 't' },
       { k: 'h24', label: 'Heure sur 24 h', hint: '21:04 au lieu de 9:04 PM', type: 't' },
       { k: 'enter', label: 'Envoyer avec Entrée', hint: 'Maj + Entrée pour un retour à la ligne', type: 't' },
+    ] },
+    { title: 'Appels', desc: 'Micro et son pendant les appels.', items: [
+      { k: 'noise', label: 'Suppression du bruit', hint: 'Clavier, ventilo… (au prochain appel)', type: 't' },
+      { k: 'echo', label: "Annulation d'écho", hint: 'Utile sans casque (au prochain appel)', type: 't' },
+      { k: 'outVol', label: 'Volume des autres', hint: 'Ce que tu entends', type: 'r', min: 0, max: 100, step: 5, unit: '%' },
     ] },
     { title: 'Notifications', desc: 'Quand un message arrive et que tu regardes ailleurs.', items: [
       { k: 'notifs', label: 'Notifications', hint: "Sur l'ordinateur et le téléphone (statut « Ne pas déranger » = silence)", type: 't' },
@@ -36,6 +42,7 @@
   function setP(k: keyof Prefs, v: unknown) {
     (app.prefs as Record<string, unknown>)[k] = v
     if (k === 'notifs' && v) askPermission()
+    if (k === 'outVol' && app.inCall && !app.deaf) voice.setVolume((v as number) / 100)
   }
 </script>
 

@@ -3,6 +3,7 @@
   import { KEYS, isLight } from './lib/theme'
   import Header from './components/Header.svelte'
   import CallDock from './components/CallDock.svelte'
+  import Ring from './components/Ring.svelte'
   import Login from './components/Login.svelte'
   import Discussion from './screens/Discussion.svelte'
   import Contacts from './screens/Contacts.svelte'
@@ -41,6 +42,7 @@
         {:else}<Parametres />{/if}
       {/key}
     </main>
+    <Ring />
     {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
     <div style="flex:1;display:grid;place-items:center;color:var(--muted)">Connexion…</div>

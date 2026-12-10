@@ -161,6 +161,10 @@ pub enum ServerEvent<'a> {
     GuildsChanged { guild_id: Uuid },
     /// Je ne fais plus partie de ce serveur (parti, expulsé, banni, ou serveur supprimé).
     GuildRemoved { guild_id: Uuid },
+    /// Qui est dans un appel (discussion ou salon vocal). Liste vide = appel terminé.
+    VoiceState { room_id: Uuid, kind: &'static str, user_ids: &'a [Uuid] },
+    /// Quelqu'un lance un appel dans une discussion dont je fais partie : ça sonne.
+    CallRing { conversation_id: Uuid, from: Uuid },
 }
 
 /// Events clients send over the gateway.

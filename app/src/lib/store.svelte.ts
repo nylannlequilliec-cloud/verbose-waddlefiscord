@@ -1,8 +1,9 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
-import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversation, type Friends, type Guild, type Message, type ServerEvent, type User } from './api'
+import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversation, type Friends, type Guild, type Message, type ServerEvent, type User, type VoiceState } from './api'
 import { THEMES, toCode, type Theme } from './theme'
 import { load, loadRaw, save, PAL } from './util'
-import { ding, notify, askPermission } from './notify'
+import { ding, notify, askPermission, ringtone } from './notify'
+import { voice, type Quality } from './voice.svelte'
 import { mentions } from './rich'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
@@ -72,11 +73,18 @@ class Store {
   drafts = $state<Record<string, string>>({})
   visible = $state(typeof document === 'undefined' || !document.hidden)
 
-  // --- appel (interface seulement : le son arrive avec LiveKit)
+  // --- appels (LiveKit). callConv = id de la discussion OU du salon vocal où je suis.
   inCall = $state(false)
   callConv = $state<string | null>(null)
+  joining = $state<string | null>(null)
   mic = $state(true)
   deaf = $state(false)
+  /** Qui est dans quel appel, pour tous les appels que je peux voir. */
+  voiceStates = $state<Record<string, VoiceState>>({})
+  /** Appel entrant qui sonne. */
+  ring = $state<{ conv: string; from: string } | null>(null)
+  private stopRing: (() => void) | null = null
+  private ringTimer: ReturnType<typeof setTimeout> | undefined
 
   // --- réglages locaux (dossiers et favoris : par compte)
   prefs = $state<Prefs>(load('prefs', DEFAULT_PREFS))
@@ -89,6 +97,7 @@ class Store {
 
   constructor() {
     this.screen = this.prefs.startScreen as Screen
+    voice.onDrop = () => { if (this.inCall) { this.toast('Appel coupé (connexion perdue)'); this.endCall() } }
     this.api.onUnauthorized = () => this.expired()
     $effect.root(() => {
       $effect(() => save('prefs', this.prefs))
@@ -194,7 +203,10 @@ class Store {
   /** Recharge tout depuis le serveur. `afterCut` : on vide les caches pour ne rien rater. */
   private async reload(afterCut = false) {
     try {
-      const [users, convs, friends, guilds] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends(), this.api.guilds()])
+      const [users, convs, friends, guilds, vs] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends(), this.api.guilds(), this.api.voiceStates().catch(() => [] as VoiceState[])])
+      this.voiceStates = Object.fromEntries(vs.map((v) => [v.room_id, v]))
+      // Après une coupure, le serveur a pu m'enlever de l'appel : je m'y remets.
+      if (this.inCall && this.callConv && this.me && !this.voiceStates[this.callConv]?.user_ids.includes(this.me.id)) this.api.voiceJoin(this.callConv).catch(() => {})
       this.users = users
       this.convs = convs
       this.friends = friends
@@ -232,7 +244,9 @@ class Store {
     this.msgs = {}
     this.users = []
     this.guilds = []
-    this.inCall = false
+    this.endCall()
+    this.voiceStates = {}
+    this.dismissRing()
     localStorage.removeItem('fiscord.token')
   }
 
@@ -347,7 +361,7 @@ class Store {
     this.convs = this.convs.filter((c) => c.id !== id)
     delete this.msgs[id]
     if (this.conv === id) { this.conv = this.convs[0]?.id ?? null; if (this.conv) this.openConv(this.conv) }
-    if (this.callConv === id) this.inCall = false
+    if (this.callConv === id) this.leaveCall()
   }
 
   private upsertConv(c: Conversation) {
@@ -441,6 +455,16 @@ class Store {
         this.convs = this.convs.map((c) => ({ ...c, members: c.members.map((m) => (m.id === u.id ? u : m)) }))
         break
       }
+      case 'voice_state': {
+        if (e.user_ids.length) this.voiceStates[e.room_id] = { room_id: e.room_id, kind: e.kind, user_ids: e.user_ids }
+        else delete this.voiceStates[e.room_id]
+        // Celui qui appelait a raccroché avant qu'on réponde : on arrête de sonner.
+        if (this.ring?.conv === e.room_id && !e.user_ids.length) this.dismissRing()
+        break
+      }
+      case 'call_ring':
+        this.incoming(e.conversation_id, e.from)
+        break
       case 'typing': {
         const t = (this.typing[e.conversation_id] ??= {})
         t[e.user_id] = Date.now() + 4000
@@ -543,11 +567,83 @@ class Store {
     this.addMessage(m, true)
   }
 
-  // ---------- appel (interface)
-  joinCall(conv = this.conv) { if (conv) { this.inCall = true; this.callConv = conv } }
-  leaveCall() { this.inCall = false }
-  toggleMic() { this.mic = !this.mic; if (this.mic) this.deaf = false }
-  toggleDeaf() { this.deaf = !this.deaf; this.mic = !this.deaf }
+  // ---------- appels
+  /** Nom à afficher pour un appel (discussion ou « 🔊 salon · serveur »). */
+  callName(room = this.callConv): string {
+    if (!room) return ''
+    const c = this.convs.find((x) => x.id === room)
+    if (c) return this.convName(c)
+    for (const g of this.guilds) { const ch = g.channels.find((x) => x.id === room); if (ch) return `${ch.name} · ${g.name}` }
+    return 'Appel'
+  }
+  /** Personnes dans un appel. */
+  inRoom(room: string | null | undefined): string[] { return (room && this.voiceStates[room]?.user_ids) || [] }
+
+  async joinCall(room = this.conv) {
+    if (!room || this.joining) return
+    if (this.inCall && this.callConv === room) return
+    this.joining = room
+    this.dismissRing()
+    try {
+      if (this.inCall) await voice.disconnect()
+      const t = await this.api.voiceJoin(room)
+      this.callConv = room
+      this.inCall = true
+      if (this.deaf) { this.deaf = false; this.mic = true }
+      await voice.connect(t, { mic: this.mic, noise: this.prefs.noise, echo: this.prefs.echo, volume: this.prefs.outVol / 100 })
+      if (this.mic && voice.micError) { this.mic = false; this.toast(voice.micError) }
+      if (this.prefs.sounds) ding(0.08)
+    } catch (x) {
+      this.toast((x as Error).message || 'Impossible de rejoindre l\'appel')
+      if (this.callConv === room) this.endCall(true)
+    } finally { this.joining = null }
+  }
+  leaveCall() { if (this.inCall) this.endCall(true) }
+  private endCall(tellServer = false) {
+    const was = this.inCall
+    this.inCall = false
+    this.callConv = null
+    voice.disconnect()
+    if (tellServer && was) this.api.voiceLeave().catch(() => {})
+  }
+  async toggleMic() {
+    const next = !this.mic
+    if (next && this.deaf) { this.deaf = false; voice.setVolume(this.prefs.outVol / 100) }
+    this.mic = next
+    if (this.inCall && !(await voice.setMic(next)) && next) { this.mic = false; this.toast(voice.micError) }
+  }
+  toggleDeaf() {
+    this.deaf = !this.deaf
+    voice.setVolume(this.deaf ? 0 : this.prefs.outVol / 100)
+    // Comme Discord : couper le casque coupe aussi le micro, le remettre rallume le micro.
+    this.mic = !this.deaf
+    if (this.inCall) voice.setMic(this.mic)
+  }
+  shareScreen(on: boolean, q: Quality = 'eco') { return voice.share(on, q).catch((x) => this.toast((x as Error).message)) }
+
+  private incoming(conv: string, from: string) {
+    if (from === this.me?.id || (this.inCall && this.callConv === conv) || this.status === 'dnd') return
+    this.dismissRing()
+    this.ring = { conv, from }
+    if (this.prefs.sounds) this.stopRing = ringtone()
+    const who = this.user(from)?.display_name ?? 'Quelqu\'un'
+    if (!this.visible && this.prefs.notifs) notify(`${who} t'appelle`, this.callName(conv))
+    this.ringTimer = setTimeout(() => this.dismissRing(), 30000)
+  }
+  dismissRing() {
+    this.stopRing?.()
+    this.stopRing = null
+    clearTimeout(this.ringTimer)
+    this.ring = null
+  }
+  async acceptRing() {
+    const r = this.ring
+    if (!r) return
+    this.dismissRing()
+    this.go('dis')
+    await this.openConv(r.conv)
+    await this.joinCall(r.conv)
+  }
 
   // ---------- dossiers de contacts (sur cet appareil, par compte)
   moveTo(ids: string[], folder: string | null) {

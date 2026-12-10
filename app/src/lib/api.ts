@@ -39,7 +39,13 @@ export type ServerEvent =
   | { type: 'friends_changed' }
   | { type: 'guilds_changed'; guild_id: string }
   | { type: 'guild_removed'; guild_id: string }
+  | { type: 'voice_state'; room_id: string; kind: 'conv' | 'channel'; user_ids: string[] }
+  | { type: 'call_ring'; conversation_id: string; from: string }
   | { type: 'pong' }
+
+/** Qui est dans quel appel (discussion ou salon vocal). */
+export interface VoiceState { room_id: string; kind: 'conv' | 'channel'; user_ids: string[] }
+export interface VoiceTicket { url: string; token: string; room_id: string; kind: 'conv' | 'channel' }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -170,6 +176,10 @@ export class Api {
   revokeInvite(code: string) { return this.req('DELETE', `/api/invites/${encodeURIComponent(code)}`) }
   previewInvite(code: string) { return this.req<InvitePreview>('GET', `/api/invites/${encodeURIComponent(code)}`) }
   joinInvite(code: string) { return this.req<Guild>('POST', `/api/invites/${encodeURIComponent(code)}`) }
+
+  voiceJoin(room_id: string) { return this.req<VoiceTicket>('POST', '/api/voice/join', { room_id }) }
+  voiceLeave() { return this.req('POST', '/api/voice/leave') }
+  voiceStates() { return this.req<VoiceState[]>('GET', '/api/voice/states') }
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')

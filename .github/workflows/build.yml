@@ -109,7 +109,11 @@ jobs:
           # Le clavier redimensionne la fenêtre au lieu de la recouvrir.
           MF=src-tauri/gen/android/app/src/main/AndroidManifest.xml
           grep -q windowSoftInputMode "$MF" || sed -i 's/<activity\b/<activity android:windowSoftInputMode="adjustResize"/' "$MF"
-          grep -n windowSoftInputMode src-tauri/gen/android/app/src/main/AndroidManifest.xml || true
+          # Appels : micro (la WebView demande la permission au premier appel).
+          for P in RECORD_AUDIO MODIFY_AUDIO_SETTINGS; do
+            grep -q "android.permission.$P" "$MF" || sed -i "s#<application#<uses-permission android:name=\"android.permission.$P\" />\n    <application#" "$MF"
+          done
+          grep -n "windowSoftInputMode\|uses-permission" "$MF" || true
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ]; then
             # Version « release » signée avec TOUJOURS la même clé (stockée dans les secrets GitHub, jamais dans le dépôt).
             npx tauri android build --apk --target aarch64

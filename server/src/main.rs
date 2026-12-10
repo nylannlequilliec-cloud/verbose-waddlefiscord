@@ -7,6 +7,7 @@ mod models;
 mod ratelimit;
 mod routes;
 mod state;
+mod voice;
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -42,6 +43,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()?;
 
+    // Appels : LIVEKIT_URL (wss://…), LIVEKIT_API_KEY et LIVEKIT_API_SECRET. Sans eux, les appels sont désactivés.
+    let livekit = match (std::env::var("LIVEKIT_URL"), std::env::var("LIVEKIT_API_KEY"), std::env::var("LIVEKIT_API_SECRET")) {
+        (Ok(url), Ok(key), Ok(secret)) if !url.is_empty() && !key.is_empty() && secret.len() >= 32 => {
+            tracing::info!("appels activés via {url}");
+            Some(Arc::new(state::LiveKit { url, key, secret }))
+        }
+        _ => {
+            tracing::warn!("LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET (32+ caractères) absents : appels désactivés");
+            None
+        }
+    };
     let db = PgPoolOptions::new().max_connections(10).connect(&database_url).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
 
@@ -60,6 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         limiter,
         invite_code: Arc::new(invite_code),
         conns: Arc::new(Default::default()),
+        voice: Arc::new(Default::default()),
+        livekit,
     };
 
     let app = routes::router()

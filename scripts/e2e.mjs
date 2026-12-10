@@ -293,5 +293,37 @@ const dConvs = (await call('GET', '/api/conversations', null, d.token)).body
 const dGuilds = (await call('GET', '/api/guilds', null, d.token)).body
 assert(dConvs.length === 0 && dGuilds.length === 0, 'un nouvel inscrit n\'a aucune discussion ni serveur')
 
+// --- appels vocaux (si le serveur a LiveKit configuré)
+const vs0 = await call('GET', '/api/voice/states', null, a.token)
+assert(vs0.status === 200 && Array.isArray(vs0.body), 'voice/states répond')
+events.length = 0
+const vj = await call('POST', '/api/voice/join', { room_id: dm.id }, a.token)
+if (vj.status === 503 || (vj.status >= 400 && /appels/.test(vj.body?.error ?? ''))) {
+  console.log('(appels désactivés sur ce serveur : tests vocaux sautés)')
+} else {
+  assert(vj.status === 200 && vj.body.token.split('.').length === 3 && vj.body.kind === 'conv', 'ticket d\'appel délivré pour une discussion')
+  await sleep(200)
+  assert(events.some((e) => e.type === 'call_ring' && e.conversation_id === dm.id && e.from === a.user.id), 'gateway : ça sonne chez l\'autre')
+  assert(events.some((e) => e.type === 'voice_state' && e.room_id === dm.id && e.user_ids.includes(a.user.id)), 'gateway : voice_state reçu')
+  assert((await call('POST', '/api/voice/join', { room_id: dm.id }, d.token)).status === 404, 'un inconnu ne peut pas entrer dans l\'appel')
+  const g3 = (await call('POST', '/api/guilds', { name: 'Vocal test' }, a.token)).body
+  const tconv = g3.channels.find((c) => c.kind === 'text').conversation_id
+  assert((await call('POST', '/api/voice/join', { room_id: tconv }, a.token)).status === 400, 'pas d\'appel dans un salon texte')
+  const vch = g3.channels.find((c) => c.kind === 'voice')
+  let last = dm.id
+  if (vch) {
+    last = vch.id
+    const r = await call('POST', '/api/voice/join', { room_id: vch.id }, a.token)
+    assert(r.status === 200 && r.body.kind === 'channel', 'entrer dans un salon vocal de son serveur')
+    assert((await call('POST', '/api/voice/join', { room_id: vch.id }, b.token)).status === 404, 'salon vocal refusé à un non-membre')
+  }
+  events.length = 0
+  assert((await call('POST', '/api/voice/leave', null, a.token)).status === 204, 'quitter l\'appel')
+  await sleep(200)
+  const vs = (await call('GET', '/api/voice/states', null, a.token)).body
+  assert(!vs.some((v) => v.room_id === last), 'plus personne dans l\'appel après être parti')
+  await call('DELETE', `/api/guilds/${g3.id}`, null, a.token)
+}
+
 ws.close()
 console.log('\nTous les tests passent.')

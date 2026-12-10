@@ -11,6 +11,20 @@ pub struct Conn {
     pub tx: UnboundedSender<String>,
 }
 
+/// Un appel vocal : une discussion (guild = None) ou un salon vocal de serveur.
+#[derive(Clone, Debug)]
+pub struct VoiceRoom {
+    pub id: Uuid,
+    pub guild: Option<Uuid>,
+}
+
+/// Accès au serveur média LiveKit (absent = appels désactivés).
+pub struct LiveKit {
+    pub url: String,
+    pub key: String,
+    pub secret: String,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -18,6 +32,9 @@ pub struct AppState {
     pub invite_code: Arc<String>,
     /// user id -> open connections
     pub conns: Arc<DashMap<Uuid, Vec<Conn>>>,
+    /// user id -> (appel en cours, heure d'arrivée). Une personne est dans un seul appel à la fois.
+    pub voice: Arc<DashMap<Uuid, (VoiceRoom, chrono::DateTime<chrono::Utc>)>>,
+    pub livekit: Option<Arc<LiveKit>>,
 }
 
 impl AppState {

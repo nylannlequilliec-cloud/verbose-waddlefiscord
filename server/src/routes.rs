@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/conversations/{id}/messages", get(list_messages).post(send_message))
         .merge(crate::guilds::router())
         .merge(crate::messages::router())
+        .merge(crate::voice::router())
 }
 
 pub fn ev(e: &ServerEvent) -> String {

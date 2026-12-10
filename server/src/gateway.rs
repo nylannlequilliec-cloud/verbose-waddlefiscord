@@ -103,5 +103,7 @@ async fn run(socket: WebSocket, state: AppState, user: User) {
         state.conns.remove_if(&user.id, |_, l| l.is_empty());
         let ev = serde_json::to_string(&ServerEvent::Presence { user_id: user.id, online: false }).unwrap();
         state.send_to_all(&ev);
+        // Plus aucune app ouverte : on sort de l'appel en cours.
+        crate::voice::drop_user(&state, user.id).await;
     }
 }

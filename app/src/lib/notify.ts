@@ -63,3 +63,30 @@ export async function copyText(t: string) {
     } catch { return false }
   }
 }
+
+/** Sonnerie d'appel synthétisée qui boucle ; renvoie la fonction pour l'arrêter. */
+export function ringtone(volume = 0.12): () => void {
+  let stop = false
+  const play = () => {
+    if (stop) return
+    try {
+      ctx ??= new AudioContext()
+      const t = ctx.currentTime
+      for (const [f, d] of [[660, 0], [880, 0.18], [660, 0.36], [880, 0.54]] as const) {
+        const o = ctx.createOscillator()
+        const g = ctx.createGain()
+        o.type = 'triangle'
+        o.frequency.value = f
+        g.gain.setValueAtTime(0, t + d)
+        g.gain.linearRampToValueAtTime(volume, t + d + 0.02)
+        g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.17)
+        o.connect(g).connect(ctx.destination)
+        o.start(t + d)
+        o.stop(t + d + 0.2)
+      }
+    } catch { /* pas de son possible */ }
+  }
+  play()
+  const timer = setInterval(play, 2000)
+  return () => { stop = true; clearInterval(timer) }
+}
