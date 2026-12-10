@@ -27,6 +27,7 @@ jobs:
 
   windows-app:
     runs-on: windows-latest
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,8 +35,23 @@ jobs:
         with: { node-version: 22 }
       - run: npm ci
         working-directory: app
+      - name: Numéro de version croissant (l'installateur met à jour par-dessus)
+        working-directory: app
+        shell: bash
+        run: node -e "const f='src-tauri/tauri.conf.json',c=JSON.parse(require('fs').readFileSync(f));c.version='0.2.${{ github.run_number }}';require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
       - run: npx tauri build
         working-directory: app
+      - name: Installateur avec un nom fixe
+        shell: bash
+        run: cp target/release/bundle/nsis/*.exe fiscord-setup.exe && ls -la fiscord-setup.exe
+      - if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows
+          name: Fiscord Windows (dernière version)
+          body: "Télécharge fiscord-setup.exe et lance-le. Si Windows affiche « Windows a protégé votre ordinateur », clique sur « Informations complémentaires » puis « Exécuter quand même »."
+          files: fiscord-setup.exe
+          make_latest: false
       - uses: actions/upload-artifact@v4
         with:
           name: fiscord-windows
