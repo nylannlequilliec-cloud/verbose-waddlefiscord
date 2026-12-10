@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { app, touch, type Prefs } from '../lib/store.svelte'
+  import { app, touch, keyName, type Prefs } from '../lib/store.svelte'
   import { PRESETS } from '../lib/theme'
   import { askPermission } from '../lib/notify'
-  import { voice } from '../lib/voice.svelte'
+  import { desktop, windows, autostart } from '../lib/desktop'
   import MicSettings from '../components/MicSettings.svelte'
   import { updater } from '../lib/update.svelte'
   let checking = $state(false)
@@ -27,6 +27,9 @@
       { k: 'echo', label: "Annulation d'écho", hint: 'Utile sans casque (au prochain appel)', type: 't' },
       { k: 'outVol', label: 'Volume des autres', hint: 'Ce que tu entends', type: 'r', min: 0, max: 100, step: 5, unit: '%' },
     ] },
+    ...(desktop ? [{ title: 'Ordinateur', desc: windows ? 'Fiscord sur Windows : fenêtre et démarrage.' : 'Fiscord sur ton ordinateur : fenêtre et démarrage.', items: [
+      { k: 'closeTray', label: 'Fermer = réduire dans la barre des tâches', hint: 'Le × garde Fiscord ouvert près de l\'heure (messages et appels continuent). Clic droit sur l\'icône > Quitter pour fermer vraiment.', type: 't' },
+    ] as Item[] }] : []),
     { title: 'Notifications', desc: 'Quand un message arrive et que tu regardes ailleurs.', items: [
       { k: 'notifs', label: 'Notifications', hint: "Sur l'ordinateur et le téléphone (statut « Ne pas déranger » = silence)", type: 't' },
       { k: 'sounds', label: 'Sons', hint: 'Petit son à chaque nouveau message', type: 't' },
@@ -46,9 +49,38 @@
   function setP(k: keyof Prefs, v: unknown) {
     (app.prefs as Record<string, unknown>)[k] = v
     if (k === 'notifs' && v) askPermission()
-    if (k === 'outVol' && app.inCall && !app.deaf) voice.setVolume((v as number) / 100)
+    if (k === 'outVol') app.setOutVol(v as number)
+  }
+
+  // --- Appuyer pour parler : choix de la touche
+  let capturing = $state(false)
+  function startCapture() { capturing = true; app.capturingKey = true }
+  function stopCapture() { capturing = false; app.capturingKey = false }
+  $effect(() => stopCapture)
+  function captureKey(e: KeyboardEvent) {
+    if (!capturing) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Escape') { stopCapture(); return }
+    app.prefs.pttKey = e.code
+    app.prefs.pttName = e.key.length === 1 && e.key !== ' ' ? e.key.toUpperCase() : keyName(e.code)
+    stopCapture()
+  }
+  /** Touches que le système sait écouter quand Fiscord est en arrière-plan (pas Maj/Ctrl/Alt seules). */
+  const globalOk = $derived(/^(Key[A-Z]|Digit\d|F\d{1,2}|Numpad\w+|NumLock|Backquote|Backslash|Bracket(Left|Right)|Comma|Equal|Minus|Period|Quote|Semicolon|Slash|Space|Tab|CapsLock|Insert|Delete|Home|End|Page(Up|Down)|Pause|ScrollLock|PrintScreen|Arrow\w+)$/.test(app.prefs.pttKey))
+
+  // --- Lancement au démarrage (lu dans le système, pas dans les réglages de l'app)
+  let auto = $state<boolean | null>(null)
+  if (desktop) autostart().then((v) => (auto = v))
+  async function toggleAuto() {
+    const want = !auto
+    const got = await autostart(want)
+    if (got === null) app.toast('Impossible de changer le lancement au démarrage')
+    else auto = got
   }
 </script>
+
+<svelte:window onkeydowncapture={captureKey} />
 
 <section class="scr" style="display:flex;flex-direction:column;gap:16px">
   <h1 style="margin:0;font:700 26px 'Space Grotesk',sans-serif">Paramètres</h1>
@@ -102,16 +134,43 @@
       <div class="card flat it" style="animation-delay:{si * 60}ms;padding:16px 18px 8px;opacity:{sec.soon ? 0.6 : 1}">
         <h2 style="margin:0;font-size:16px">{sec.title}</h2>
         <p style="margin:4px 0 8px;font-size:13px;color:var(--muted)">{sec.desc}</p>
-        {#if sec.title === 'Appels'}<MicSettings />{/if}
+        {#if sec.title === 'Appels'}
+          <MicSettings />
+          <div class="row">
+            <span class="lab"><b>Mode du micro</b><small>{app.prefs.ptt ? 'On ne t\'entend que quand tu tiens la touche.' : 'Ta voix part dès que tu parles.'}</small></span>
+            <span class="segs">
+              <button class="seg" class:on={!app.prefs.ptt} aria-pressed={!app.prefs.ptt} onclick={() => (app.prefs.ptt = false)}>Détection vocale</button>
+              <button class="seg" class:on={app.prefs.ptt} aria-pressed={app.prefs.ptt} onclick={() => (app.prefs.ptt = true)}>Appuyer pour parler</button>
+            </span>
+          </div>
+          {#if app.prefs.ptt}
+            <div class="row">
+              <span class="lab"><b>Touche pour parler</b>
+                <small>{!globalOk ? 'Cette touche ne marche que quand Fiscord est au premier plan.'
+                  : desktop ? 'Marche aussi en jeu. Pendant un appel, hors de Fiscord, cette touche est réservée à Fiscord : choisis-en une que le jeu n\'utilise pas.'
+                    : 'Marche quand Fiscord est au premier plan.'}</small></span>
+              <button class="btn key" class:cap={capturing} onclick={() => (capturing ? stopCapture() : startCapture())} onblur={stopCapture} aria-live="polite">
+                {capturing ? 'Appuie sur une touche… (Échap : annuler)' : app.prefs.pttName || keyName(app.prefs.pttKey)}
+              </button>
+            </div>
+          {/if}
+        {/if}
         {#each sec.items.filter((x) => !(touch && x.k === 'enter')) as it (it.k)}
           {@const v = app.prefs[it.k]}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;border-top:1px solid var(--border);padding:6px 0">
             <span style="display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:600">{it.label}</span><span style="font-size:12px;color:var(--muted)">{it.hint}</span></span>
             {#if it.type === 't'}<button class="sw" class:on={!!v} role="switch" aria-checked={!!v} aria-label={it.label} onclick={() => setP(it.k, !v)}></button>{/if}
             {#if it.type === 's'}<span style="display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:12px;flex-shrink:0">{#each it.opts ?? [] as [ov, ol] (ov)}<button class="seg" class:on={v === ov} onclick={() => setP(it.k, ov)}>{ol}</button>{/each}</span>{/if}
+            {#if it.k === 'closeTray' && !app.trayOk}<span style="font-size:12px;color:var(--muted)">Indisponible ici</span>{/if}
             {#if it.type === 'r'}<span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><input type="range" min={it.min} max={it.max} step={it.step} value={v} oninput={(e) => setP(it.k, parseFloat(e.currentTarget.value))} aria-label={it.label} style="width:130px"><span style="font:12px 'JetBrains Mono',monospace;min-width:48px;text-align:right">{v}{it.unit}</span></span>{/if}
           </div>
         {/each}
+        {#if sec.title === 'Ordinateur' && auto !== null}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;border-top:1px solid var(--border);padding:6px 0">
+            <span style="display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:600">Lancer au démarrage {windows ? 'de Windows' : 'de l\'ordinateur'}</span><span style="font-size:12px;color:var(--muted)">Fiscord s'ouvre réduit dans la barre des tâches, prêt à recevoir messages et appels</span></span>
+            <button class="sw" class:on={auto} role="switch" aria-checked={auto} aria-label="Lancer au démarrage" onclick={toggleAuto}></button>
+          </div>
+        {/if}
       </div>
     {/each}
   </div>
@@ -124,3 +183,14 @@
     </p>
   {/if}
 </section>
+
+<style>
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;border-top:1px solid var(--border);padding:6px 0;flex-wrap:wrap}
+  .lab{display:flex;flex-direction:column;min-width:0;flex:1 1 180px}
+  .lab b{font-size:14px}
+  .lab small{font-size:12px;color:var(--muted)}
+  .segs{display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:12px;flex-shrink:0;flex-wrap:wrap}
+  .btn.key{min-width:64px;background:var(--surface2);color:var(--text);font:700 14px 'JetBrains Mono',monospace;transition:background calc(.2s*var(--spd)) var(--ease),transform calc(.2s*var(--spd)) var(--ease)}
+  .btn.key.cap{background:var(--accent);color:var(--on-accent);font:600 13px Inter,sans-serif;animation:capt 1.2s var(--ease) infinite}
+  @keyframes capt{0%,100%{transform:none}50%{transform:scale(1.04)}}
+</style>

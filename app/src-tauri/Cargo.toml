@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
@@ -22,6 +22,11 @@ serde_json = "1"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# Appuyer pour parler même quand Fiscord n'est pas au premier plan (en jeu), et lancement au démarrage.
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+# Une seule fenêtre Fiscord : relancer l'app (réduite dans la barre des tâches) la réaffiche.
+tauri-plugin-single-instance = "2"
 
 # Windows : accès direct à WebView2 pour débloquer le micro refusé une fois (voir lib.rs).
 # Mêmes versions que celles utilisées par wry/Tauri (Cargo.lock), sinon les types ne collent pas.

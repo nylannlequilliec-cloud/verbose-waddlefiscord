@@ -41,6 +41,8 @@ export type ServerEvent =
   | { type: 'guild_removed'; guild_id: string }
   | { type: 'voice_state'; room_id: string; kind: 'conv' | 'channel'; user_ids: string[] }
   | { type: 'call_ring'; conversation_id: string; from: string }
+  /** Le serveur m'a sorti d'un appel (salon supprimé, exclu, j'ai rejoint un autre appel…). */
+  | { type: 'voice_ended'; room_id: string; reason: 'deleted' | 'kicked' | 'left' | 'replaced' | string }
   | { type: 'pong' }
 
 /** Qui est dans quel appel (discussion ou salon vocal). */
@@ -177,7 +179,8 @@ export class Api {
   previewInvite(code: string) { return this.req<InvitePreview>('GET', `/api/invites/${encodeURIComponent(code)}`) }
   joinInvite(code: string) { return this.req<Guild>('POST', `/api/invites/${encodeURIComponent(code)}`) }
 
-  voiceJoin(room_id: string) { return this.req<VoiceTicket>('POST', '/api/voice/join', { room_id }) }
+  /** `ring` : faire sonner les autres si l'appel était vide (false quand on se remet dans l'appel après une coupure). */
+  voiceJoin(room_id: string, ring = true) { return this.req<VoiceTicket>('POST', '/api/voice/join', { room_id, ring }) }
   voiceLeave() { return this.req('POST', '/api/voice/leave') }
   voiceStates() { return this.req<VoiceState[]>('GET', '/api/voice/states') }
 
@@ -191,6 +194,8 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 /**
  * Gateway avec reconnexion automatique (1 s → 15 s), ping toutes les 25 s, et détection des
  * connexions « zombies » : sans aucune nouvelle du serveur pendant 60 s, on coupe et on se reconnecte.
+ * Chaque coupure, même silencieuse (socket remplacée par poke()), est signalée par 'off' : l'app
+ * recharge alors ce qu'elle a pu rater.
  */
 export class Gateway {
   private ws: WebSocket | null = null
@@ -199,24 +204,41 @@ export class Gateway {
   private ping: ReturnType<typeof setInterval> | undefined
   private lastSeen = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  /** 'on' a été signalé pour la socket en cours. */
+  private up = false
   failures = 0
+  /** Le serveur a fermé avec le code 4001 : session révoquée, inutile de se reconnecter. */
+  onRevoked: (() => void) | null = null
 
   constructor(private url: () => string, private onEvent: (e: ServerEvent) => void, private onState: (s: 'on' | 'off') => void) {}
+
+  /** Débranche l'ancienne socket sans attendre son « close » (qui peut ne jamais venir si elle est figée). */
+  private drop() {
+    const old = this.ws
+    this.ws = null
+    clearInterval(this.ping)
+    if (old) {
+      old.onopen = old.onmessage = old.onclose = old.onerror = null
+      try { old.close() } catch { /* déjà fermée */ }
+    }
+    if (this.up) { this.up = false; this.onState('off') }
+  }
 
   connect() {
     this.closed = false
     clearTimeout(this.reconnectTimer)
-    this.ws?.close()
+    this.drop()
     const ws = new WebSocket(this.url())
     this.ws = ws
     ws.onopen = () => {
       this.retry = 1000
       this.failures = 0
       this.lastSeen = Date.now()
+      this.up = true
       this.onState('on')
       clearInterval(this.ping)
       this.ping = setInterval(() => {
-        if (Date.now() - this.lastSeen > 60000) { ws.close(); return }
+        if (Date.now() - this.lastSeen > 60000) { this.connect(); return }
         this.send({ type: 'ping' })
       }, 25000)
     }
@@ -224,9 +246,12 @@ export class Gateway {
       this.lastSeen = Date.now()
       try { this.onEvent(JSON.parse(m.data)) } catch { /* ignore */ }
     }
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws !== ws) return
+      this.ws = null
       clearInterval(this.ping)
+      this.up = false
+      if (ev.code === 4001) { this.closed = true; this.onState('off'); this.onRevoked?.(); return }
       this.onState('off')
       this.failures++
       if (!this.closed) this.reconnectTimer = setTimeout(() => this.connect(), (this.retry = Math.min(this.retry * 2, 15000)))
@@ -239,8 +264,9 @@ export class Gateway {
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) { this.connect(); return }
     if (this.ws.readyState === WebSocket.OPEN) {
       const before = this.lastSeen
+      const ws = this.ws
       this.send({ type: 'ping' })
-      setTimeout(() => { if (this.lastSeen === before && this.ws?.readyState === WebSocket.OPEN) this.connect() }, 5000)
+      setTimeout(() => { if (this.lastSeen === before && this.ws === ws && ws.readyState === WebSocket.OPEN) this.connect() }, 5000)
     }
   }
 
@@ -250,10 +276,8 @@ export class Gateway {
 
   close() {
     this.closed = true
-    clearInterval(this.ping)
     clearTimeout(this.reconnectTimer)
-    const ws = this.ws
-    this.ws = null
-    ws?.close()
+    this.up = false // fermeture voulue : pas de coupure à signaler
+    this.drop()
   }
 }
