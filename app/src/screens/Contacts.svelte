@@ -86,6 +86,10 @@
     err = ''
     try { await app.startConversation(ids); sel = [] } catch (x) { err = (x as Error).message }
   }
+  // Comme Discord : message ou appel direct depuis la fiche d'un ami.
+  async function talk(id: string) { try { await app.startConversation([id]) } catch (x) { err = (x as Error).message } }
+  async function ring(id: string) { try { const c = await app.startConversation([id]); await app.joinCall(c.id) } catch (x) { err = (x as Error).message } }
+
   let sure = $state(false)
   $effect(() => { sel; sure = false })
   async function unfriend() {
@@ -193,6 +197,8 @@
                   <Avatar name={p.display_name} seed={p.id} size={44} font={16} border={0} dot={app.online[id] ? '#5fd08a' : '#6b7080'} />
                   <span style="min-width:0;display:flex;flex-direction:column"><span style="font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{p.display_name}</span><span style="font-size:12px;color:var(--muted)">@{p.username} · {app.online[id] ? 'En ligne' : 'Hors ligne'}</span></span>
                 </button>
+                <button class="qa" onclick={() => talk(id)} aria-label="Écrire à {p.display_name}" title="Message"><Icon name="chat" size={18} /></button>
+                <button class="qa" onclick={() => ring(id)} aria-label="Appeler {p.display_name}" title="Appeler"><Icon name="phone" size={18} /></button>
                 <button class="star" onclick={() => (app.favs = { ...app.favs, [id]: !app.favs[id] })} aria-label="Favori {p.display_name}" aria-pressed={!!app.favs[id]} style="width:44px;height:44px;margin-right:6px;flex-shrink:0;border:0;background:transparent;cursor:pointer;color:{app.favs[id] ? '#e8a400' : 'var(--muted)'};display:grid;place-items:center">
                   <Icon name="star" size={18} fill={app.favs[id] ? '#ffc94d' : 'none'} />
                 </button>
@@ -222,3 +228,8 @@
     </div>
   </div>
 </section>
+
+<style>
+  .qa{width:40px;height:40px;flex-shrink:0;border:0;border-radius:12px;background:var(--surface2);color:var(--text);display:grid;place-items:center;cursor:pointer;margin-right:4px;transition:transform calc(.2s*var(--spd)) var(--ease),background .2s}
+  .qa:hover{background:var(--accent);color:var(--on-accent);transform:scale(1.08)}
+</style>

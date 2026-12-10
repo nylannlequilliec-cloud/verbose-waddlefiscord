@@ -5,6 +5,8 @@
   import ChatPanel from '../components/ChatPanel.svelte'
   import CallView from '../components/CallView.svelte'
   import { copyText } from '../lib/notify'
+  import Confirm from '../components/Confirm.svelte'
+  import { ask } from '../lib/ui-helpers.svelte'
   import { dismiss } from '../lib/dismiss'
 
   let err = $state('')
@@ -33,7 +35,9 @@
   }
   async function doLeave() {
     if (!conv) return
-    try { await app.leaveConv(conv.id); menu = false } catch (x) { err = (x as Error).message }
+    menu = false
+    if (!(await ask({ title: `Quitter « ${app.convName(conv)} » ?`, text: 'Il faudra qu\'un membre te rajoute pour revenir.', ok: 'Quitter', danger: true }))) return
+    try { await app.leaveConv(conv.id) } catch (x) { err = (x as Error).message }
   }
   async function copyMe() {
     if (await copyText('@' + (app.me?.username ?? ''))) { copied = true; setTimeout(() => (copied = false), 1600) }
@@ -124,4 +128,5 @@
       {/if}
     </div>
   </div>
+  <Confirm />
 </section>

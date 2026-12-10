@@ -7,6 +7,8 @@
   import CallView from '../components/CallView.svelte'
   import { ini, col } from '../lib/util'
   import { copyText } from '../lib/notify'
+  import Confirm from '../components/Confirm.svelte'
+  import { ask } from '../lib/ui-helpers.svelte'
   import type { Member, Invite, User, Role } from '../lib/api'
 
   type Panel = '' | 'new' | 'invite' | 'settings' | 'channel'
@@ -59,7 +61,7 @@
     if (!id) { members = []; return }
     app.members(id).then((m) => { if (app.guild === id) members = m }).catch(() => {})
   })
-  $effect(() => { app.guild; panel = ''; err = ''; info = ''; invite = null; memberMenu = null; confirmDel = ''; confirmLeave = false })
+  $effect(() => { app.guild; panel = ''; err = ''; info = ''; invite = null; memberMenu = null; confirmDel = ''; confirmLeave = false; chEdit = null })
 
   async function act(fn: () => Promise<unknown>, ok = '') {
     err = ''; info = ''; busy = true
@@ -113,6 +115,12 @@
     const id = g.id
     const f = kind === 'kick' ? () => app.kick(id, m.user.id) : kind === 'ban' ? () => app.ban(id, m.user.id) : () => app.setRole(id, m.user.id, kind)
     const label = { kick: 'expulsé', ban: 'banni', admin: 'est admin', member: "n'est plus admin", owner: 'est le nouveau propriétaire' }[kind]
+    const n = m.user.display_name
+    const q = kind === 'kick' ? { title: `Expulser ${n} ?`, text: 'Il pourra revenir avec une nouvelle invitation.', ok: 'Expulser', danger: true }
+      : kind === 'ban' ? { title: `Bannir ${n} ?`, text: 'Il ne pourra plus revenir, même avec une invitation (tu peux le débannir dans les réglages).', ok: 'Bannir', danger: true }
+      : kind === 'owner' ? { title: `Donner le serveur à ${n} ?`, text: 'Tu deviendras admin. Tu ne pourras pas reprendre la propriété toi-même.', ok: 'Donner la propriété', danger: true }
+      : null
+    if (q && !(await ask(q))) return
     if (await act(f, `${m.user.display_name} ${label}`)) { memberMenu = null; members = await app.members(id).catch(() => members) }
   }
 </script>
@@ -287,7 +295,7 @@
             <input class="field" bind:value={chEdit.topic} maxlength="300" placeholder="Sujet (facultatif)" aria-label="Sujet du salon">
             <span style="display:flex;gap:8px;flex-wrap:wrap">
               <button class="btn" type="submit" disabled={busy} style="background:var(--accent);color:var(--on-accent)">Enregistrer</button>
-              <button class="btn" type="button" onclick={() => act(() => app.deleteChannel(chEdit!.id), 'Salon supprimé').then((ok) => { if (ok) chEdit = null })} style="background:var(--surface2);color:var(--danger)">Supprimer le salon</button>
+              <button class="btn" type="button" onclick={async () => { const e = chEdit; if (!e || !(await ask({ title: `Supprimer #${e.name} ?`, text: 'Tous ses messages seront perdus.', ok: 'Supprimer', danger: true }))) return; if (await act(() => app.deleteChannel(e.id), 'Salon supprimé')) chEdit = null }} style="background:var(--surface2);color:var(--danger)">Supprimer le salon</button>
               <button class="btn" type="button" onclick={() => (chEdit = null)} style="background:transparent;color:var(--muted)">Annuler</button>
             </span>
             {#if err}<p role="alert" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
@@ -347,6 +355,7 @@
       {/if}
     </div>
   {/if}
+  <Confirm />
 </section>
 
 <style>
