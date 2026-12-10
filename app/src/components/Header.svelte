@@ -3,11 +3,40 @@
   import Icon from './Icon.svelte'
   import WinCtl from './WinCtl.svelte'
   import { updater } from '../lib/update.svelte'
-  import { askPermission } from '../lib/notify'
   import { ini, col } from '../lib/util'
+  import { STATUS, type PresenceStatus } from '../lib/profile'
+  import Avatar from './Avatar.svelte'
 
-  const ST = { on: ['#5fd08a', 'En ligne'], away: ['#f2c14e', 'Absent'], dnd: ['#e5484d', 'Ne pas déranger'] } as const
+  const ST: PresenceStatus[] = ['online', 'idle', 'dnd', 'invisible']
+  const ST_HINT: Record<PresenceStatus, string> = { online: '', idle: '', dnd: 'Coupe sons et notifications', invisible: 'Tu vois tout, on te voit hors ligne' }
   let q = $state('')
+
+  // --- Statut perso (emoji + texte + expiration)
+  const EMOJIS = ['😀', '😎', '🎮', '🎧', '💻', '📚', '🍕', '☕', '😴', '🤒', '🏃', '🎉', '🔥', '❤️', '🌙', '🚗']
+  const EXP: [string, string][] = [['30', '30 min'], ['60', '1 h'], ['240', '4 h'], ['day', "Aujourd'hui"], ['', 'Jamais']]
+  let csText = $state('')
+  let csEmoji = $state('')
+  let csExp = $state('')
+  let emojiOpen = $state(false)
+  $effect(() => { if (app.prof) { const c = app.customStatus; csText = c?.text ?? ''; csEmoji = c?.emoji ?? ''; csExp = ''; emojiOpen = false } })
+  function expiry(v: string): string | null {
+    if (!v) return null
+    const d = new Date()
+    if (v === 'day') d.setHours(23, 59, 59, 0)
+    else d.setMinutes(d.getMinutes() + parseInt(v))
+    return d.toISOString()
+  }
+  function saveCs(e: Event) {
+    e.preventDefault()
+    app.setCustomStatus(csText.trim() || csEmoji ? { text: csText, emoji: csEmoji, expires_at: expiry(csExp) } : null)
+    app.prof = false
+  }
+  const csLeft = $derived.by(() => {
+    const x = app.customStatus?.expires_at
+    if (!x) return ''
+    const m = Math.round((Date.parse(x) - app.now) / 60000)
+    return m <= 0 ? '' : m < 60 ? `encore ${m} min` : `jusqu'à ${new Date(x).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+  })
 
   const results = $derived.by(() => {
     const ql = q.trim().toLowerCase()
@@ -25,11 +54,12 @@
   function outside(e: PointerEvent) {
     const t = e.target as HTMLElement
     if ((app.search || app.prof) && !t.closest('.drop') && !t.closest('.hright')) { app.search = false; app.prof = false }
+    if (emojiOpen && !t.closest('.emo')) emojiOpen = false
   }
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape') { app.search = false; app.prof = false }
     // Ctrl+K : recherche rapide (comme Discord).
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); app.search = !app.search; app.prof = false }
+    if (app.prefs.searchKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); app.search = !app.search; app.prof = false }
   }
   /** Entrée dans la recherche : ouvre le premier résultat. */
   function enter(e: KeyboardEvent) {
@@ -39,17 +69,16 @@
 
 <svelte:window onpointerdown={outside} onkeydown={key} />
 
-<header data-tauri-drag-region style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
+<header data-tauri-drag-region style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--nav-bg,var(--surface));border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
   <nav data-tauri-drag-region aria-label="Navigation principale" class="stack" style="perspective:600px">
     <div data-tauri-drag-region class="grp hg" class:hide={app.alt} inert={app.alt}>
       <button class="tab" class:on={app.screen === 'dis'} aria-current={app.screen === 'dis' ? 'page' : undefined} onclick={() => app.go('dis')} aria-label="Discussion{app.totalUnread ? `, ${app.totalUnread} non lus` : ''}" title="Discussion"><Icon name="chat" size={22} />{#if app.totalUnread}<span class="badge">{app.totalUnread > 99 ? '99+' : app.totalUnread}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Contacts et appels{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Contacts & appels"><Icon name="phone" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés{app.guildUnread ? ', non lu' : ''}" aria-current={app.screen === 'com' ? 'page' : undefined} title="Communautés"><Icon name="coms" size={22} />{#if app.guildUnread && app.screen !== 'com'}<span class="badge" style="min-width:12px;height:12px;padding:0;top:2px;right:2px"></span>{/if}</button>
     </div>
-    <div data-tauri-drag-region class="grp hg" class:hide={!app.alt} inert={!app.alt}>
-      <button class="tab" class:on={app.screen === 'pro'} onclick={() => app.go('pro')} aria-label="Profil et thèmes" title="Profil & thèmes"><Icon name="palette" size={22} /></button>
-      <button class="tab" onclick={() => { app.prefs.notifs = !app.prefs.notifs; if (app.prefs.notifs) askPermission(); app.toast(app.prefs.notifs ? 'Notifications activées' : 'Notifications coupées') }} aria-pressed={app.prefs.notifs} aria-label="Notifications {app.prefs.notifs ? 'activées' : 'coupées'}" title="Notifications {app.prefs.notifs ? 'activées' : 'coupées'} (clic pour changer)" style="opacity:{app.prefs.notifs ? 1 : 0.5}"><Icon name="bell" size={22} /></button>
-      <button class="tab" class:on={app.screen === 'set'} onclick={() => app.go('set')} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
+    <div data-tauri-drag-region class="grp hg" class:hide={!app.alt} inert={!app.alt} style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <button class="tab" class:on={app.screen === 'set' && app.setTab === 'profil'} aria-current={app.screen === 'set' && app.setTab === 'profil' ? 'page' : undefined} onclick={() => app.openSettings('profil')} aria-label="Mon profil" title="Mon profil"><Icon name="user" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'set' && app.setTab !== 'profil'} aria-current={app.screen === 'set' && app.setTab !== 'profil' ? 'page' : undefined} onclick={() => app.openSettings(app.setTab === 'profil' ? 'apparence' : app.setTab)} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
     </div>
   </nav>
   <div data-tauri-drag-region class="hright" style="display:flex;align-items:center;justify-content:flex-end;gap:18px">
@@ -65,11 +94,7 @@
       <Icon name="swap" cls={'swap' + (app.alt ? ' alt' : '')} />
     </button>
     <button class="nb" onclick={() => { app.prof = !app.prof; app.search = false }} aria-label="Profil et statut" title="Profil">
-      <span class:halo={app.look.deco === 'halo'} style="position:relative;width:34px;height:34px;border-radius:50%">
-        {#if app.look.deco === 'neon' && app.prefs.anim}<span class="neon"></span>{/if}
-        <span style="position:relative;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;background:#c9cddb;color:#0d0e12;border:2px solid var(--surface)">{ini(myName)}</span>
-        <span style="position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--surface);background:{app.link === 'on' ? ST[app.status][0] : '#6b7080'};transition:background .3s"></span>
-      </span>
+      <Avatar name={myName} seed={app.me?.id ?? myName} id={app.me?.id} size={34} font={13} dot={STATUS[app.statusOf(app.me?.id)][0]} />
     </button>
     <WinCtl />
   </div>
@@ -78,9 +103,28 @@
 <style>
   .upd{background:#2f9e5c!important;color:#fff!important;animation:ringp 2s infinite}
   .upd:hover{transform:scale(1.08)}
-  /* Décoration néon : rotation sur sa propre couche (pas de recalcul de style), en pause quand la fenêtre est en arrière-plan. */
-  .neon{will-change:transform}
-  :global(:root.idle) .neon,:global(:root.idle) .upd{animation-play-state:paused}
+  :global(:root.idle) .upd{animation-play-state:paused}
+  .sm{position:absolute;top:70px;right:14px;width:320px;max-width:calc(100% - 28px);background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:8px}
+  .mecard{display:flex;align-items:center;gap:10px;padding:6px;border:0;border-radius:14px;background:var(--surface2);color:var(--text);cursor:pointer;text-align:left;transition:transform calc(.2s*var(--spd)) var(--ease)}
+  .mecard:hover{transform:translateY(-2px)}
+  .mi{display:flex;flex-direction:column;min-width:0}
+  .mi small{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sts{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+  .st{display:flex;align-items:center;gap:8px;height:40px;padding:0 10px;border:1px solid transparent;border-radius:12px;background:transparent;color:var(--text);font:600 13px Inter,sans-serif;cursor:pointer;transition:background .2s,border-color .2s}
+  .st:hover{background:var(--surface2)}
+  .st.on{border-color:var(--accent);background:var(--surface2)}
+  .st i{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+  .hint{margin:0;font-size:12px;color:var(--muted)}
+  .cs{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border);padding-top:8px}
+  .lbl{font-size:12px;font-weight:600;color:var(--muted)}
+  .csr{display:flex;gap:6px;align-items:center}
+  .csr .field{flex:1;height:40px;min-width:0}
+  .csr .btn{height:40px}
+  .emo{position:relative}
+  .eb{width:40px;height:40px;border-radius:12px;border:1px solid var(--field);background:var(--bg);font-size:20px;cursor:pointer}
+  .eg{position:absolute;top:44px;left:0;z-index:5;display:grid;grid-template-columns:repeat(6,34px);gap:2px;padding:6px;border-radius:12px;background:var(--surface);border:1px solid var(--border);box-shadow:0 12px 28px rgba(0,0,0,.45);animation:up calc(.25s*var(--spd)) var(--ease) both}
+  .eg button{width:34px;height:34px;border:0;border-radius:8px;background:transparent;font-size:19px;cursor:pointer;color:var(--text)}
+  .eg button:hover{background:var(--surface2)}
 </style>
 
 <aside class="drop" class:on={app.search} inert={!app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
@@ -98,13 +142,34 @@
   </div>
 </aside>
 
-<div class="drop" class:on={app.prof} inert={!app.prof} style="position:absolute;top:70px;right:14px;width:240px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:4px">
-  <p style="margin:0 0 6px;font-size:13px;color:var(--muted)">Ton statut <span style="font-size:11px">(« Ne pas déranger » coupe sons et notifications ; les autres ne le voient pas encore)</span></p>
-  {#each Object.entries(ST) as [k, [color, label]] (k)}
-    <button class="tab" onclick={() => { app.status = k as 'on'; app.prof = false }} style="justify-content:flex-start;background:{app.status === k ? 'var(--surface2)' : 'transparent'};color:var(--text)">
-      <span style="width:10px;height:10px;border-radius:50%;background:{color}"></span>{label}
-    </button>
-  {/each}
-  <button class="btn" onclick={() => app.go('pro')} style="margin-top:6px;background:var(--accent);color:var(--on-accent)">Modifier le profil</button>
+<div class="drop sm" class:on={app.prof} inert={!app.prof} aria-label="Statut et profil">
+  <button class="mecard" onclick={(e) => app.me && app.openProfile(app.me.id, e.currentTarget)}>
+    <Avatar name={myName} seed={app.me?.id ?? myName} id={app.me?.id} size={40} font={14} dot={STATUS[app.statusOf(app.me?.id)][0]} />
+    <span class="mi"><b>{myName}</b><small>{app.customOf(app.me?.id) ? `${app.customStatus?.emoji ?? ''} ${app.customStatus?.text ?? ''}` : '@' + (app.me?.username ?? '')}</small></span>
+  </button>
+  <div class="sts" role="radiogroup" aria-label="Ton statut">
+    {#each ST as k (k)}
+      <button class="st" class:on={app.status === k} role="radio" aria-checked={app.status === k} onclick={() => app.setStatus(k)} title={ST_HINT[k]}>
+        <i style="background:{STATUS[k][0]}"></i><span>{STATUS[k][1]}</span>
+      </button>
+    {/each}
+  </div>
+  {#if ST_HINT[app.status]}<p class="hint">{ST_HINT[app.status]}</p>{/if}
+  <form class="cs" onsubmit={saveCs}>
+    <span class="lbl">Statut perso {#if csLeft}<small>· {csLeft}</small>{/if}</span>
+    <div class="csr">
+      <span class="emo">
+        <button type="button" class="eb" onclick={() => (emojiOpen = !emojiOpen)} aria-label="Choisir un emoji" aria-expanded={emojiOpen}>{csEmoji || '🙂'}</button>
+        {#if emojiOpen}<span class="eg">{#each EMOJIS as em (em)}<button type="button" onclick={() => { csEmoji = em; emojiOpen = false }}>{em}</button>{/each}<button type="button" onclick={() => { csEmoji = ''; emojiOpen = false }} aria-label="Sans emoji">∅</button></span>{/if}
+      </span>
+      <input class="field" bind:value={csText} maxlength="128" placeholder="Qu'est-ce que tu fais ?" aria-label="Texte du statut perso">
+    </div>
+    <div class="csr">
+      <select class="field" bind:value={csExp} aria-label="Effacer après">{#each EXP as [v, l] (v)}<option value={v}>Effacer : {l}</option>{/each}</select>
+      <button class="btn" type="submit" style="background:var(--accent);color:var(--on-accent)">OK</button>
+      {#if app.customStatus}<button class="btn" type="button" onclick={() => { app.setCustomStatus(null); csText = ''; csEmoji = '' }} style="background:var(--surface2);color:var(--text)" aria-label="Effacer le statut perso">✕</button>{/if}
+    </div>
+  </form>
+  <button class="btn" onclick={() => app.openSettings('profil')} style="background:var(--accent);color:var(--on-accent)">Modifier le profil</button>
   <button class="btn" onclick={() => app.logout()} style="background:var(--surface2);color:var(--text);display:flex;align-items:center;justify-content:center;gap:8px"><Icon name="logout" size={18} />Se déconnecter</button>
 </div>

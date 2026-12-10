@@ -31,6 +31,7 @@
   {:else if name === 'copy'}<rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a1 1 0 0 1 1-1h9" />
   {:else if name === 'x'}<path d="M6 6l12 12M18 6 6 18" />
   {:else if name === 'down'}<path d="M12 5v14M6 13l6 6 6-6" />
+  {:else if name === 'user'}<circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" />
   {:else if name === 'users'}<circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5" />
   {/if}
 </svg>

@@ -54,8 +54,11 @@ export interface MicIssue {
 /** Infos d'un flux vidéo (getStats) : codec, définition, images/s. */
 export interface StreamInfo { codec: string; w: number; h: number; fps: number; kbps: number; hw?: boolean; limit?: string }
 
-export interface ConnectOpts {
-  mic: boolean; noise: boolean; echo: boolean; volume: number
+/** Traitement du micro : réduction de bruit (RNNoise / navigateur / rien), écho, gain auto, volume (1 = 100 %). */
+export interface MicProc { noise: 'rnnoise' | 'browser' | 'off'; echo: boolean; agc: boolean; gain: number }
+
+export interface ConnectOpts extends MicProc {
+  mic: boolean; volume: number
   micDevice: string; outDevice: string; gate: boolean; gateDb: number
   /** Appuyer pour parler : true = la voix ne part que touche appuyée. */
   ptt: boolean
@@ -74,6 +77,10 @@ export class Voice {
   /** Appareils réellement utilisés dans l'appel ('' = par défaut). */
   activeMic = $state('')
   activeOut = $state('')
+  /** Réduction de bruit réellement active (« rnnoise » peut retomber sur « browser » si le WASM échoue). */
+  noiseActive = $state<'rnnoise' | 'browser' | 'off' | ''>('')
+  /** Erreur du traitement du micro (RNNoise indisponible…). */
+  procError = $state('')
   /**
    * Appelé si la connexion LiveKit tombe définitivement (pas quand on raccroche soi-même) :
    * lost = réseau, elsewhere = rejoint depuis un autre appareil, removed = sorti par le serveur.
@@ -109,6 +116,8 @@ export class Voice {
   }
   /** Sensibilité du micro : automatique (gate = false) ou seuil manuel en dB. */
   setGate(on: boolean, db: number) { this.eng?.setGate(on, db) }
+  /** Réduction de bruit, écho, gain auto, volume du micro, en plein appel. */
+  setProcessing(o: MicProc) { this.eng?.setProcessing(o) }
   /** Volume de tout ce qu'on entend (0 = casque coupé). */
   setVolume(v: number) { this.eng?.setVolume(v) }
   /** Volume d'une personne pour moi seul (1 = normal, 0 = coupée). */
