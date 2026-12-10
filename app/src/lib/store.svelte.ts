@@ -4,12 +4,22 @@ import { THEMES, toCode, type Theme } from './theme'
 import { load, loadRaw, save, PAL } from './util'
 import { ding, notify, askPermission, ringtone } from './notify'
 import { voice, type Quality } from './voice.svelte'
+import { devices, canPickOutput } from './devices.svelte'
 import { mentions } from './rich'
+import { invoke } from '@tauri-apps/api/core'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
 export type Status = 'on' | 'away' | 'dnd'
 
 export const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+/** Pont natif ajouté par notre MainActivity Android (android-overrides/MainActivity.kt.body). */
+type AndroidBridge = { openAppSettings(): void; micGranted?(): boolean }
+const androidBridge = (): AndroidBridge | undefined => (window as unknown as { FiscordAndroid?: AndroidBridge }).FiscordAndroid
+/** On sait ouvrir la page des réglages du micro : Android (réglages de l'appli), Windows / macOS (confidentialité). */
+export const canOpenMicSettings = () => typeof window !== 'undefined'
+  && ((android && !!androidBridge()) || (inTauri && !android && /Windows|Macintosh/i.test(navigator.userAgent)))
 
 export const DEFAULT_PREFS = {
   // Animations allumées par défaut, quel que soit le réglage « Effets d'animation » de Windows
@@ -17,6 +27,8 @@ export const DEFAULT_PREFS = {
   anim: true, animV: 0, scale: 100, radius: 18, avatars: true, h24: true, typing: true, enter: !touch,
   dockTab: true, notifs: true, sounds: true, focusRing: true, bigTargets: touch, startScreen: 'dis',
   noise: true, echo: true, ptt: false, outVol: 100,
+  // Appareils choisis ('' = par défaut du système), sensibilité du micro, partage d'écran.
+  micDevice: '', outDevice: '', gate: false, gateDb: -50, shareQ: 'smooth' as Quality, sharePreview: false,
 }
 export type Prefs = typeof DEFAULT_PREFS
 
@@ -101,6 +113,9 @@ class Store {
     // Les anciennes versions avaient coupé les animations à cause du réglage Windows : on les rallume une fois.
     if (this.prefs.animV < 2) { this.prefs.anim = true; this.prefs.animV = 2 }
     voice.onDrop = () => { if (this.inCall) { this.toast('Appel coupé (connexion perdue)'); this.endCall() } }
+    // Micro / casque branché ou débranché : on suit (et on revient à l'appareil choisi quand il revient).
+    devices.onChange(() => this.applyDevices())
+    devices.start()
     this.api.onUnauthorized = () => this.expired()
     $effect.root(() => {
       $effect(() => save('prefs', this.prefs))
@@ -114,6 +129,8 @@ class Store {
       document.addEventListener('visibilitychange', () => {
         this.visible = !document.hidden
         if (this.visible) { this.gw?.poke(); const a = this.activeConv; if (a) this.markRead(a) }
+        // Retour des réglages du micro : on réessaie tout seul.
+        if (this.visible && this.micRetryOnReturn) { this.micRetryOnReturn = false; devices.refresh(); if (this.inCall && !this.mic) this.retryMic() }
       })
       window.addEventListener('online', () => this.gw?.poke())
       window.addEventListener('focus', () => this.gw?.poke())
@@ -593,8 +610,13 @@ class Store {
       this.callConv = room
       this.inCall = true
       if (this.deaf) { this.deaf = false; this.mic = true }
-      await voice.connect(t, { mic: this.mic, noise: this.prefs.noise, echo: this.prefs.echo, volume: this.prefs.outVol / 100 })
-      if (this.mic && voice.micError) { this.mic = false; this.toast(voice.micError) }
+      await voice.connect(t, {
+        mic: this.mic, noise: this.prefs.noise, echo: this.prefs.echo, volume: this.prefs.outVol / 100,
+        micDevice: devices.pick('in', this.prefs.micDevice), outDevice: canPickOutput ? devices.pick('out', this.prefs.outDevice) : '',
+        gate: this.prefs.gate, gateDb: this.prefs.gateDb,
+      })
+      // Micro refusé ou introuvable : on rejoint quand même, micro coupé, avec le bandeau pour réessayer.
+      if (this.mic && voice.micIssue) { this.mic = false; this.toast(voice.micIssue.text) }
       if (this.prefs.sounds) ding(0.08)
     } catch (x) {
       this.toast((x as Error).message || 'Impossible de rejoindre l\'appel')
@@ -607,22 +629,68 @@ class Store {
     this.inCall = false
     this.callConv = null
     voice.disconnect()
+    voice.micIssue = null
     if (tellServer && was) this.api.voiceLeave().catch(() => {})
   }
   async toggleMic() {
     const next = !this.mic
     if (next && this.deaf) { this.deaf = false; voice.setVolume(this.prefs.outVol / 100) }
     this.mic = next
+    // Rallumer le micro redemande l'accès à chaque fois : après un refus, on peut toujours réessayer.
     if (this.inCall && !(await voice.setMic(next)) && next) { this.mic = false; this.toast(voice.micError) }
   }
+  /** Bouton « Réessayer » du bandeau micro. */
+  async retryMic() {
+    this.mic = false
+    await this.toggleMic()
+  }
+  /** Bouton « Ouvrir les réglages » : réglages de l'appli (Android) ou confidentialité du micro (Windows). */
+  async openMicSettings() {
+    this.micRetryOnReturn = true
+    const a = androidBridge()
+    try {
+      if (a) a.openAppSettings()
+      else await invoke('open_mic_settings')
+    } catch {
+      this.micRetryOnReturn = false
+      this.toast('Ouvre les réglages du micro de ton appareil')
+    }
+  }
+  private micRetryOnReturn = false
   toggleDeaf() {
     this.deaf = !this.deaf
     voice.setVolume(this.deaf ? 0 : this.prefs.outVol / 100)
     // Comme Discord : couper le casque coupe aussi le micro, le remettre rallume le micro.
     this.mic = !this.deaf
-    if (this.inCall) voice.setMic(this.mic)
+    if (this.inCall) voice.setMic(this.mic).then((ok) => { if (!ok && this.mic) { this.mic = false; this.toast(voice.micError) } })
   }
-  shareScreen(on: boolean, q: Quality = 'eco') { return voice.share(on, q).catch((x) => this.toast((x as Error).message)) }
+  shareScreen(on: boolean, q: Quality = this.prefs.shareQ) {
+    if (on) this.prefs.shareQ = q
+    return voice.share(on, q).catch((x) => this.toast((x as Error).message))
+  }
+
+  // ---------- appareils (micro, sortie son)
+  /** Choisit le micro ('in') ou la sortie son ('out'). '' = par défaut. S'applique tout de suite en appel. */
+  setDevice(kind: 'in' | 'out', id: string) {
+    if (kind === 'in') this.prefs.micDevice = id
+    else this.prefs.outDevice = id
+    if (this.inCall) voice.switchDevice(kind === 'in' ? 'audioinput' : 'audiooutput', id)
+  }
+  setGate(on: boolean, db = this.prefs.gateDb) {
+    this.prefs.gate = on
+    this.prefs.gateDb = db
+    voice.setGate(on, db)
+  }
+  /** Un appareil a été branché/débranché : appareil choisi s'il est là, sinon celui par défaut. */
+  private applyDevices() {
+    if (!this.inCall || !devices.labeled) return
+    const mic = devices.pick('in', this.prefs.micDevice)
+    if (mic !== voice.activeMic) voice.switchDevice('audioinput', mic)
+    if (canPickOutput) {
+      const out = devices.pick('out', this.prefs.outDevice)
+      if (out !== voice.activeOut) voice.switchDevice('audiooutput', out)
+    }
+  }
 
   private incoming(conv: string, from: string) {
     if (from === this.me?.id || (this.inCall && this.callConv === conv) || this.status === 'dnd') return

@@ -5,6 +5,7 @@
   import ChatPanel from '../components/ChatPanel.svelte'
   import CallView from '../components/CallView.svelte'
   import { copyText } from '../lib/notify'
+  import { dismiss } from '../lib/dismiss'
 
   let err = $state('')
   let menu = $state(false)
@@ -71,14 +72,17 @@
             </button>
           {/if}
           {#if canManage}
-            <button class="nb" onclick={() => (menu = !menu)} aria-expanded={menu} aria-label="Options du groupe" title="Options du groupe" style="font-size:20px;font-weight:700">⋯</button>
-          {/if}
-          {#if menu && canManage}
-            <div class="card flat msg" style="position:absolute;right:12px;top:calc(100% + 6px);z-index:6;padding:8px;display:flex;flex-direction:column;gap:4px;min-width:220px;box-shadow:0 16px 36px rgba(0,0,0,.45)">
-              <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => { renaming = conv.name ?? ''; panel = 'rename'; menu = false }}>Renommer le groupe</button>
-              <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => { adding = []; panel = 'add'; menu = false }}>Ajouter des amis</button>
-              <button class="tab" style="justify-content:flex-start;color:var(--danger)" onclick={doLeave}>Quitter le groupe</button>
-            </div>
+            <!-- Se referme au clic à côté, avec Échap, et après un choix. -->
+            <span style="display:contents" use:dismiss={{ open: menu, close: () => (menu = false) }}>
+              <button class="nb" onclick={() => (menu = !menu)} aria-expanded={menu} aria-label="Options du groupe" title="Options du groupe" style="font-size:20px;font-weight:700">⋯</button>
+              {#if menu}
+                <div class="card flat msg" style="position:absolute;right:12px;top:calc(100% + 6px);z-index:6;padding:8px;display:flex;flex-direction:column;gap:4px;min-width:220px;box-shadow:0 16px 36px rgba(0,0,0,.45)">
+                  <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => { renaming = conv.name ?? ''; panel = 'rename'; menu = false }}>Renommer le groupe</button>
+                  <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => { adding = []; panel = 'add'; menu = false }}>Ajouter des amis</button>
+                  <button class="tab" style="justify-content:flex-start;color:var(--danger)" onclick={doLeave}>Quitter le groupe</button>
+                </div>
+              {/if}
+            </span>
           {/if}
         </div>
         {#if panel === 'rename'}

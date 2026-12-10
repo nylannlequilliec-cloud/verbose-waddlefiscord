@@ -8,6 +8,9 @@
   const conv = $derived(app.ring ? app.convs.find((c) => c.id === app.ring!.conv) : undefined)
 </script>
 
+<!-- Échap = « Refuser » (comme un clic sur le bouton rouge). -->
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && app.ring) app.dismissRing() }} />
+
 {#if app.ring}
   <div class="ring" role="alertdialog" aria-label="Appel entrant" aria-describedby="ring-who">
     <div class="rcard card flat scr">

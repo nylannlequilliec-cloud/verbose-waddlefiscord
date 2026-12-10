@@ -3,6 +3,7 @@
   import { PRESETS } from '../lib/theme'
   import { askPermission } from '../lib/notify'
   import { voice } from '../lib/voice.svelte'
+  import MicSettings from '../components/MicSettings.svelte'
   import { updater } from '../lib/update.svelte'
   let checking = $state(false)
   async function checkNow() { checking = true; await updater.check(); checking = false; app.toast(updater.next ? `Version ${updater.next} disponible` : 'Tu as la dernière version') }
@@ -21,7 +22,7 @@
       { k: 'h24', label: 'Heure sur 24 h', hint: '21:04 au lieu de 9:04 PM', type: 't' },
       { k: 'enter', label: 'Envoyer avec Entrée', hint: 'Maj + Entrée pour un retour à la ligne', type: 't' },
     ] },
-    { title: 'Appels', desc: 'Micro et son pendant les appels.', items: [
+    { title: 'Appels', desc: 'Micro, sortie son et réglages de la voix.', items: [
       { k: 'noise', label: 'Suppression du bruit', hint: 'Clavier, ventilo… (au prochain appel)', type: 't' },
       { k: 'echo', label: "Annulation d'écho", hint: 'Utile sans casque (au prochain appel)', type: 't' },
       { k: 'outVol', label: 'Volume des autres', hint: 'Ce que tu entends', type: 'r', min: 0, max: 100, step: 5, unit: '%' },
@@ -101,6 +102,7 @@
       <div class="card flat it" style="animation-delay:{si * 60}ms;padding:16px 18px 8px;opacity:{sec.soon ? 0.6 : 1}">
         <h2 style="margin:0;font-size:16px">{sec.title}</h2>
         <p style="margin:4px 0 8px;font-size:13px;color:var(--muted)">{sec.desc}</p>
+        {#if sec.title === 'Appels'}<MicSettings />{/if}
         {#each sec.items.filter((x) => !(touch && x.k === 'enter')) as it (it.k)}
           {@const v = app.prefs[it.k]}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;border-top:1px solid var(--border);padding:6px 0">
