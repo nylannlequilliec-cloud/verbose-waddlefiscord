@@ -9,7 +9,7 @@ import { voice, MAX_USER_VOL, type Quality } from './voice.svelte'
 import { devices, canPickOutput } from './devices.svelte'
 import { mentions } from './rich'
 import { invoke } from '@tauri-apps/api/core'
-import { desktop, setCloseToTray, setGlobalPtt, onGlobalPtt, onWindowFocus, showUnread } from './desktop'
+import { desktop, setCloseToTray, setGlobalPtt, onGlobalPtt, onWindowFocus, showUnread, hideShareBar } from './desktop'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
 export type Status = PresenceStatus
@@ -39,7 +39,7 @@ export const DEFAULT_PREFS = {
   // PC : le × réduit dans la zone de notification au lieu de quitter (comme Discord).
   closeTray: true,
   // Appareils choisis ('' = par défaut du système), sensibilité du micro, partage d'écran.
-  micDevice: '', outDevice: '', gate: false, gateDb: -50, shareQ: 'smooth' as Quality, sharePreview: false,
+  micDevice: '', outDevice: '', gate: false, gateDb: -50, shareQ: 'smooth' as Quality, sharePreview: false, hideShareBar: true,
   // ---- lot 2 : version des réglages (migrations), voix
   prefsV: 0, noiseMode: (touch ? 'browser' : 'rnnoise') as NoiseMode, agc: true, inVol: 100, callSounds: true,
   // Apparence
@@ -988,8 +988,10 @@ class Store {
   }
   shareScreen(on: boolean, q: Quality = this.prefs.shareQ) {
     if (on) this.prefs.shareQ = q
-    return voice.share(on, q).catch((x) => this.toast((x as Error).message))
+    return voice.share(on, q).then(() => { if (on && voice.sharing && this.prefs.hideShareBar) hideShareBar() }, (x) => this.toast((x as Error).message))
   }
+  /** Regarder ou non le partage d'écran de quelqu'un (comme « Regarder le stream » sur Discord). */
+  watchScreen(id: string, on: boolean) { voice.watch(id, on) }
 
   // ---------- appareils (micro, sortie son)
   /** Choisit le micro ('in') ou la sortie son ('out'). '' = par défaut. S'applique tout de suite en appel. */

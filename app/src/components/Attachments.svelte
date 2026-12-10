@@ -2,7 +2,7 @@
   // Pièces jointes d'un message : images en grille (place réservée d'après largeur / hauteur, pas de saut),
   // vidéos avec lecteur, autres fichiers en carte (nom, taille, télécharger).
   import type { Attachment } from '../lib/api'
-  import { fileUrl, fmtSize, kindOf, type MediaItem } from '../lib/media'
+  import { fileUrl, fmtSize, gifStill, kindOf, type MediaItem } from '../lib/media'
   import { openLink } from '../lib/notify'
   import Icon from './Icon.svelte'
 
@@ -25,13 +25,13 @@
     {@const a = imgs[0]}
     {@const w = single(a)}
     <button type="button" class="cell one" style:width={w ? w + 'px' : undefined} style:aspect-ratio={w ? `${a.width} / ${a.height}` : undefined} onclick={() => open(items, 0)} aria-label="Agrandir {a.filename}">
-      <img src={items[0].src} alt={a.filename} loading="lazy" decoding="async" onload={loaded} class:free={!w} />
+      <img src={items[0].src} alt={a.filename} loading="lazy" decoding="async" onload={loaded} class:free={!w} use:gifStill={a.mime === 'image/gif'} />
     </button>
   {:else if imgs.length > 1}
     <div class="grid n{Math.min(imgs.length, 5)}">
       {#each imgs as a, i (a.id)}
         <button type="button" class="cell" onclick={() => open(items, i)} aria-label="Agrandir {a.filename}">
-          <img src={items[i].src} alt={a.filename} loading="lazy" decoding="async" onload={loaded} />
+          <img src={items[i].src} alt={a.filename} loading="lazy" decoding="async" onload={loaded} use:gifStill={a.mime === 'image/gif'} />
         </button>
       {/each}
     </div>

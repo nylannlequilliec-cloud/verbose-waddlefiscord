@@ -92,7 +92,8 @@
     { tab: 'voix', title: 'Sons et partage', rows: [
       { t: 'sw', k: 'callSounds', l: "Sons d'arrivée et de départ", h: "Quand quelqu'un rejoint ou quitte l'appel" },
       { t: 'seg', k: 'shareQ', l: "Qualité du partage d'écran", o: (Object.keys(QUALITY) as Quality[]).map((q) => [q, QUALITY[q].name]) },
-      { t: 'sw', k: 'sharePreview', l: 'Aperçu de mon écran partagé', h: 'Coûte un peu de carte graphique' },
+      { t: 'sw', k: 'sharePreview', l: 'Aperçu de mon écran partagé', h: 'Une image fixe rafraîchie toutes les 3 s (pas d\'effet miroir)' },
+      ...(windows ? [{ t: 'sw', k: 'hideShareBar', l: 'Cacher la barre « partage votre écran » de Windows', h: 'Fiscord montre déjà que tu partages, avec un bouton Arrêter' } as Row] : []),
     ] },
 
     { tab: 'notifs', title: 'Notifications', rows: [

@@ -4,6 +4,7 @@
 import {
   Room, RoomEvent, Track, ConnectionState, DisconnectReason, LocalAudioTrack, TrackEvent,
   type RemoteTrack, type RemoteParticipant, type Participant, type VideoCodec, type LocalTrackPublication,
+  type RemoteTrackPublication,
 } from 'livekit-client'
 import type { VoiceTicket } from './api'
 import { canPickOutput, micErrorText } from './devices.svelte'
@@ -95,7 +96,30 @@ export class Engine {
   /** Les changements de processeur passent un par un. */
   private procQ: Promise<void> = Promise.resolve()
 
+  /**
+   * Partages d'écran que je regarde (comme Discord : rien n'est reçu tant qu'on n'a pas cliqué « Regarder »,
+   * ni l'image ni le son du partage ; ça n'occupe ni la connexion ni la carte graphique).
+   */
+  private watching = new Set<string>()
+
   constructor(private ui: Voice) {}
+
+  /** Abonnement à une piste : la voix toujours, le partage d'écran seulement si je le regarde. */
+  private sub(pub: RemoteTrackPublication, p: RemoteParticipant) {
+    const screen = pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio
+    const want = screen ? this.watching.has(p.identity) : true
+    if (pub.isSubscribed !== want || pub.isDesired !== want) pub.setSubscribed(want)
+  }
+
+  /** Regarder (ou arrêter de regarder) le partage d'écran de `id`. */
+  watch(id: string, on: boolean) {
+    const p = this.room?.remoteParticipants.get(id)
+    if (on) this.watching.add(id)
+    else this.watching.delete(id)
+    this.ui.watching = [...this.watching]
+    if (p) p.trackPublications.forEach((pub) => this.sub(pub, p))
+    this.refresh()
+  }
 
   async connect(t: VoiceTicket, o: ConnectOpts) {
     await this.disconnect()
@@ -130,13 +154,26 @@ export class Engine {
     ui.activeOut = canPickOutput ? o.outDevice : ''
     const refresh = () => { if (this.room === room) this.refresh() }
     room
-      .on(RoomEvent.ParticipantConnected, refresh)
-      .on(RoomEvent.ParticipantDisconnected, refresh)
+      .on(RoomEvent.ParticipantConnected, (p: RemoteParticipant) => {
+        p.trackPublications.forEach((pub) => this.sub(pub, p))
+        refresh()
+      })
+      .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
+        if (this.watching.delete(p.identity)) ui.watching = [...this.watching]
+        refresh()
+      })
       .on(RoomEvent.ActiveSpeakersChanged, refresh)
       .on(RoomEvent.TrackMuted, refresh)
       .on(RoomEvent.TrackUnmuted, refresh)
-      .on(RoomEvent.TrackPublished, refresh)
-      .on(RoomEvent.TrackUnpublished, refresh)
+      .on(RoomEvent.TrackPublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+        this.sub(pub, p)
+        refresh()
+      })
+      .on(RoomEvent.TrackUnpublished, (pub: RemoteTrackPublication, p: RemoteParticipant) => {
+        // Partage arrêté : le prochain ne s'affichera pas tout seul (il faudra recliquer « Regarder »).
+        if (pub.source === Track.Source.ScreenShare && this.watching.delete(p.identity)) ui.watching = [...this.watching]
+        refresh()
+      })
       .on(RoomEvent.LocalTrackPublished, (p: LocalTrackPublication) => {
         if (p.source === Track.Source.Microphone) this.micChanged()
         refresh()
@@ -174,7 +211,8 @@ export class Engine {
           : reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.ROOM_DELETED ? 'removed' : 'lost')
       })
     try {
-      await room.connect(t.url, t.token)
+      // Abonnements choisis à la main (voir sub) : pas de partage d'écran reçu sans le demander.
+      await room.connect(t.url, t.token, { autoSubscribe: false })
     } catch (e) {
       if (this.room === room) this.cleanup()
       throw new Error('Impossible de joindre le serveur d\'appels. ' + ((e as Error).message || ''))
@@ -182,6 +220,7 @@ export class Engine {
     if (this.room !== room) return
     ui.state = 'on'
     ui.needsClick = !room.canPlaybackAudio
+    for (const p of room.remoteParticipants.values()) p.trackPublications.forEach((pub) => this.sub(pub, p))
     if (o.mic) await this.setMic(true)
     this.refresh()
   }
@@ -396,6 +435,24 @@ export class Engine {
     return () => { track.detach(el) }
   }
 
+  /** Une image fixe de mon propre partage (aperçu sans effet miroir animé). */
+  async myScreenFrame(): Promise<ImageBitmap | null> {
+    const t = this.room?.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack
+    if (!t || t.readyState !== 'live') return null
+    const IC = (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => { grabFrame(): Promise<ImageBitmap> } }).ImageCapture
+    if (IC) {
+      try { return await new IC(t).grabFrame() } catch { /* on essaie autrement */ }
+    }
+    const v = document.createElement('video')
+    v.muted = true
+    v.srcObject = new MediaStream([t])
+    try {
+      await v.play()
+      await new Promise((ok) => setTimeout(ok, 80))
+      return await createImageBitmap(v)
+    } catch { return null } finally { v.pause(); v.srcObject = null }
+  }
+
   private lastBytes = new Map<string, { b: number; t: number }>()
   async screenStats(id: string): Promise<StreamInfo | null> {
     const track = this.participant(id)?.getTrackPublication(Track.Source.ScreenShare)?.track
@@ -440,6 +497,8 @@ export class Engine {
     this.offRestart = null
     this.gate.close()
     this.lastBytes.clear()
+    this.watching.clear()
+    ui.watching = []
     document.querySelectorAll('[data-fiscord="voice"]').forEach((el) => el.remove())
   }
 
@@ -447,12 +506,20 @@ export class Engine {
     const r = this.room
     if (!r || r.state === ConnectionState.Disconnected) { this.ui.tiles = []; return }
     const list: Participant[] = [r.localParticipant, ...r.remoteParticipants.values()]
-    this.ui.tiles = list.map((p) => ({
-      id: p.identity,
-      me: p === r.localParticipant,
-      speaking: p.isSpeaking,
-      muted: !p.isMicrophoneEnabled,
-      screen: !!p.getTrackPublication(Track.Source.ScreenShare)?.track && !p.getTrackPublication(Track.Source.ScreenShare)?.isMuted,
-    }))
+    this.ui.tiles = list.map((p) => {
+      const me = p === r.localParticipant
+      const sp = p.getTrackPublication(Track.Source.ScreenShare)
+      // Chez les autres, la piste n'existe qu'une fois abonné : on regarde la publication.
+      const screen = !!sp && !sp.isMuted && (!me || !!sp.track)
+      return {
+        id: p.identity,
+        me,
+        speaking: p.isSpeaking,
+        muted: !p.isMicrophoneEnabled,
+        screen,
+        watched: screen && !me && this.watching.has(p.identity),
+        ready: screen && !!sp?.track,
+      }
+    })
   }
 }

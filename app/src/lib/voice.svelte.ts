@@ -12,6 +12,10 @@ export interface Tile {
   muted: boolean
   /** Partage son écran en ce moment. */
   screen: boolean
+  /** Je regarde son partage (jamais pour soi-même). */
+  watched: boolean
+  /** L'image du partage est arrivée (on peut l'afficher). */
+  ready: boolean
 }
 
 export type Quality = 'smooth' | 'text' | 'source'
@@ -68,6 +72,8 @@ export class Voice {
   state = $state<'off' | 'connecting' | 'on' | 'reconnecting'>('off')
   tiles = $state<Tile[]>([])
   sharing = $state(false)
+  /** Partages d'écran que je regarde (ids). */
+  watching = $state<string[]>([])
   /** Qualité du partage en cours. */
   shareQ = $state<Quality>('smooth')
   /** Le navigateur bloque le son tant qu'on n'a pas touché l'écran. */
@@ -128,6 +134,10 @@ export class Voice {
   /** Appuyer pour parler : `ptt` = mode actif, `held` = touche appuyée. */
   setTransmit(ptt: boolean, held: boolean) { this.eng?.setTransmit(ptt, held) }
   async share(on: boolean, q: Quality = 'smooth') { await this.eng?.share(on, q) }
+  /** Regarder ou non le partage d'écran de `id` (rien n'est reçu tant qu'on ne regarde pas). */
+  watch(id: string, on: boolean) { this.eng?.watch(id, on) }
+  /** Image fixe de mon partage d'écran (aperçu). */
+  async myScreenFrame(): Promise<ImageBitmap | null> { return this.eng ? this.eng.myScreenFrame() : null }
   /** Débloque le son (après un clic de l'utilisateur). */
   async unlock() { await this.eng?.unlock() }
   /** Accroche la vidéo du partage d'écran de `id` à un élément <video>. Renvoie de quoi la décrocher. */

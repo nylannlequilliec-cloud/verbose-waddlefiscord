@@ -6,6 +6,8 @@ use tauri::webview::{PermissionKind, PermissionResponse};
 
 #[cfg(desktop)]
 mod desktop;
+#[cfg(desktop)]
+mod share_bar;
 
 #[tauri::command]
 fn app_version() -> &'static str {
@@ -102,7 +104,8 @@ pub fn run() {
             desktop::set_close_to_tray,
             desktop::set_ptt_key,
             desktop::autostart,
-            desktop::set_unread
+            desktop::set_unread,
+            share_bar::hide_share_bar
         ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![app_version, open_mic_settings]);

@@ -2,7 +2,7 @@
   // Aperçu d'un lien sous un message (façon Discord) : carte avec barre de couleur, image / GIF directs,
   // vidéo, ou YouTube « léger » (vignette + bouton lecture, le lecteur ne se charge qu'au clic).
   import type { Unfurl } from '../lib/api'
-  import { cachedUnfurl, getUnfurl, proxyImg, type MediaItem } from '../lib/media'
+  import { cachedUnfurl, getUnfurl, gifStill, isGifUrl, proxyImg, type MediaItem } from '../lib/media'
   import { openLink } from '../lib/notify'
 
   let { url, open, onmedia }: { url: string; open: (items: MediaItem[], i: number) => void; onmedia?: (media: boolean) => void } = $props()
@@ -42,7 +42,7 @@
     <button type="button" class="pic" onclick={zoom} aria-label="Agrandir l'image" disabled={!img}
       style:aspect-ratio={data.width && data.height ? `${data.width} / ${data.height}` : undefined}
       style:width={data.width && data.height ? Math.min(400, data.width, (300 * data.width) / data.height) + 'px' : undefined}>
-      {#if img}<img src={img} alt={data.title || ''} decoding="async" onload={loaded} />{/if}
+      {#if img}<img src={img} alt={data.title || ''} decoding="async" onload={loaded} use:gifStill={isGifUrl(data.url || url)} />{/if}
     </button>
   {:else if data.kind === 'video'}
     <!-- svelte-ignore a11y_media_has_caption -->

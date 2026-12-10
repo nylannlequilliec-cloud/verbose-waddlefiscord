@@ -22,13 +22,42 @@
 
   const screens = $derived(voice.tiles.filter((t) => t.screen))
   const mine = $derived(screens.find((t) => t.me) ?? null)
-  // Son propre écran n'est pas affiché par défaut (ça coûte de la carte graphique pour rien) :
-  // juste une petite carte « Ton écran est partagé », avec de quoi afficher l'aperçu.
-  const shown = $derived(
-    screens.find((t) => t.id === focus && (!t.me || app.prefs.sharePreview))
-      ?? screens.find((t) => !t.me)
-      ?? (mine && app.prefs.sharePreview ? mine : null),
-  )
+  // Comme Discord : le partage des autres ne s'ouvre jamais tout seul. Une carte « X partage son écran ·
+  // Regarder » ; tant qu'on ne clique pas, rien n'est reçu. Son propre écran n'est jamais affiché en direct
+  // (effet miroir à l'infini) : juste une image fixe dans la carte « Ton écran est partagé ».
+  const watched = $derived(screens.filter((t) => t.watched))
+  const offers = $derived(screens.filter((t) => !t.me && !t.watched))
+  const shown = $derived(watched.find((t) => t.id === focus) ?? watched[0] ?? null)
+  function watch(id: string) { focus = id; app.watchScreen(id, true) }
+  function unwatch(id: string) {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    big = false
+    if (focus === id) focus = null
+    app.watchScreen(id, false)
+  }
+
+  /** Aperçu de mon partage : une image fixe toutes les 3 s, pas de vidéo (sinon effet miroir sans fin). */
+  function thumb(cv: HTMLCanvasElement) {
+    let alive = true
+    let t: ReturnType<typeof setTimeout>
+    const draw = async () => {
+      const b = await voice.myScreenFrame()
+      if (!alive) { b?.close(); return }
+      if (b) {
+        const ctx = cv.getContext('2d')
+        if (ctx) {
+          const k = Math.min(cv.width / b.width, cv.height / b.height)
+          const w = b.width * k, h = b.height * k
+          ctx.clearRect(0, 0, cv.width, cv.height)
+          ctx.drawImage(b, (cv.width - w) / 2, (cv.height - h) / 2, w, h)
+        }
+        b.close()
+      }
+      t = setTimeout(draw, 3000)
+    }
+    draw()
+    return { destroy() { alive = false; clearTimeout(t) } }
+  }
   const android = /Android/i.test(navigator.userAgent)
 
   // Ids seulement : l'effet ne repart pas à chaque rafraîchissement des tuiles (qui parle…).
@@ -173,25 +202,46 @@
 {:else}
 <div class="callv" role="region" aria-label="Appel en cours">
   {#if shown}
+    {@const sid = shown.id}
     <div class="stage" class:big bind:this={stage}>
-      {#key shown.id}
-        <video use:screenOf={shown.id} autoplay playsinline muted={shown.me} aria-label="Écran de {name(shown.id)}"></video>
+      {#key sid + (shown.ready ? '+' : '')}
+        {#if shown.ready}
+          <video use:screenOf={sid} autoplay playsinline aria-label="Écran de {name(sid)}"></video>
+        {:else}
+          <span class="sload" role="status"><span class="spin" aria-hidden="true"></span>Chargement du partage de {name(sid)}…</span>
+        {/if}
       {/key}
-      <span class="stag">{shown.me ? 'Ton écran (aperçu)' : 'Écran de ' + name(shown.id)}</span>
+      <span class="stag"><span class="lv">EN DIRECT</span> {name(sid)}</span>
       {#if fmt(info)}<span class="sinfo" title="Codec · définition · images par seconde · débit">{fmt(info)}</span>{/if}
-      {#if shown.me}
-        <button class="sbtn hide" onclick={() => { app.prefs.sharePreview = false; focus = null }} aria-label="Masquer l'aperçu" title="Masquer l'aperçu (économise la carte graphique)">Masquer</button>
-      {/if}
-      <button class="sbtn" onclick={full} aria-label={big ? 'Quitter le plein écran' : 'Plein écran'} title="Plein écran">⛶</button>
+      <span class="sbar">
+        {#if watched.length > 1}
+          {#each watched.filter((w) => w.id !== sid) as w (w.id)}
+            <button class="sbtn txt" onclick={() => (focus = w.id)} title="Voir l'écran de {name(w.id)}">{name(w.id)}</button>
+          {/each}
+        {/if}
+        <button class="sbtn txt" onclick={() => unwatch(sid)} title="Arrêter de regarder (on ne reçoit plus rien)">Ne plus regarder</button>
+        <button class="sbtn" onclick={full} aria-label={big ? 'Quitter le plein écran' : 'Plein écran'} title="Plein écran">⛶</button>
+      </span>
     </div>
   {/if}
 
-  {#if mine && shown?.id !== mine.id}
+  {#each offers as o (o.id)}
+    <div class="offer" role="status">
+      <Avatar name={name(o.id)} seed={o.id} size={30} border={0} font={11} />
+      <span class="mt"><span><b>{name(o.id)}</b> partage son écran</span><small>Rien n'est reçu tant que tu ne regardes pas</small></span>
+      <button class="btn watch" onclick={() => watch(o.id)}><span class="lv">EN DIRECT</span> Regarder</button>
+    </div>
+  {/each}
+
+  {#if mine}
     <div class="mine" role="status">
       <span class="dot"></span>
       <span class="mt"><span><b>Ton écran est partagé</b> · {QUALITY[voice.shareQ].name}</span>{#if fmt(myInfo, true)}<small>{fmt(myInfo, true)}</small>{/if}</span>
-      <button class="lnk" onclick={() => { app.prefs.sharePreview = true; focus = mine.id }}>Voir l'aperçu</button>
+      <button class="lnk" onclick={() => (app.prefs.sharePreview = !app.prefs.sharePreview)} aria-pressed={app.prefs.sharePreview}>{app.prefs.sharePreview ? 'Masquer l\'aperçu' : 'Voir l\'aperçu'}</button>
       <button class="btn stop" onclick={() => app.shareScreen(false)}>Arrêter</button>
+      {#if app.prefs.sharePreview}
+        <canvas class="thumb" width="320" height="180" use:thumb aria-label="Aperçu de ton écran (image fixe)"></canvas>
+      {/if}
     </div>
   {/if}
 
@@ -199,11 +249,11 @@
     {#each voice.tiles as t (t.id)}
       {@const uv = t.me ? null : app.userVol[t.id]}
       <button class="tile" class:talk={t.speaking && !t.muted && !uv?.m} class:on={shown?.id === t.id} class:open={vm?.id === t.id} aria-disabled={!t.screen && t.me}
-        onclick={() => { if (swallowClick) { swallowClick = false; return } if (t.screen) { focus = t.id; if (t.me) app.prefs.sharePreview = true } else if (!t.me) openVol(t.id, innerWidth / 2 - 120, innerHeight / 3) }}
+        onclick={() => { if (swallowClick) { swallowClick = false; return } if (t.screen && !t.me) watch(t.id); else if (t.me && t.screen) app.prefs.sharePreview = true; else if (!t.me) openVol(t.id, innerWidth / 2 - 120, innerHeight / 3) }}
         oncontextmenu={(e) => tileMenu(e, t.id, t.me)}
         onpointerdown={(e) => pressStart(e, t.id, t.me)} onpointermove={pressMove} onpointerup={pressEnd} onpointercancel={pressEnd} onpointerleave={pressEnd}
         aria-haspopup={t.me ? undefined : 'menu'}
-        title={t.screen ? (t.me ? 'Voir l\'aperçu de ton écran' : 'Voir son écran (clic droit : son volume)') : t.me ? 'Toi' : name(t.id) + ' · clic droit ou appui long : son volume'}>
+        title={t.screen ? (t.me ? 'Voir l\'aperçu de ton écran' : t.watched ? 'Tu regardes son écran (clic droit : son volume)' : 'Regarder son écran (clic droit : son volume)') : t.me ? 'Toi' : name(t.id) + ' · clic droit ou appui long : son volume'}>
         <Avatar name={name(t.id)} seed={t.id} size={40} border={0} onclick={(e) => app.openProfile(t.id, e.currentTarget as Element)} label="Profil de {t.me ? 'toi' : name(t.id)}" />
         <span class="tn">{t.me ? 'Toi' : name(t.id)}</span>
         {#if t.muted}<span class="tm" aria-label="micro coupé" title="Micro coupé"><Icon name="mic" size={12} /></span>{/if}
@@ -313,7 +363,19 @@
   .stag{position:absolute;left:10px;bottom:10px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:4px 8px;border-radius:8px}
   .sinfo{position:absolute;left:10px;top:10px;background:rgba(0,0,0,.55);color:#d7dbe6;font:11px 'JetBrains Mono',monospace;padding:3px 7px;border-radius:7px;pointer-events:none}
   .sbtn{position:absolute;right:8px;bottom:8px;min-width:36px;height:36px;border:0;border-radius:10px;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:18px}
-  .sbtn.hide{right:50px;font:600 12px Inter,sans-serif;padding:0 10px}
+  .sbar{position:absolute;right:8px;bottom:8px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 140px)}
+  .sbar .sbtn{position:static}
+  .sbtn.txt{font:600 12px Inter,sans-serif;padding:0 12px}
+  .sbtn:hover{background:rgba(0,0,0,.8)}
+  .sload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;color:#d7dbe6;font-size:13px}
+  .spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#fff;animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .lv{display:inline-block;background:#e5383b;color:#fff;font:800 10px/1 Inter,sans-serif;letter-spacing:.04em;padding:3px 5px;border-radius:4px;vertical-align:1px}
+  .offer{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 10px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);animation:up calc(.35s*var(--spd)) var(--ease) backwards;flex-wrap:wrap}
+  .offer .mt{flex:1;min-width:150px;display:flex;flex-direction:column;font-size:13px}
+  .offer .mt small{color:var(--muted);font:11.5px Inter,sans-serif}
+  .btn.watch{display:inline-flex;align-items:center;gap:8px;background:var(--accent);color:var(--on-accent);height:38px;padding:0 14px;font-weight:700}
+  .thumb{flex-basis:100%;max-width:320px;width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#000;display:block}
   .mine{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);animation:up calc(.35s*var(--spd)) var(--ease) backwards;flex-wrap:wrap}
   .mine .dot{position:relative;width:10px;height:10px;border-radius:50%;background:var(--accent);flex-shrink:0}
   /* Pulsations en transform/opacity d'un pseudo-élément (pas de box-shadow redessiné à chaque image). */

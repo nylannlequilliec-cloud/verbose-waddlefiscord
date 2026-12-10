@@ -133,6 +133,8 @@ export const mediaLike = (url: string) =>
 const blobs = new Map<string, Promise<string>>()
 /** Adresse blob: de l'image (une seule requête par image ; les 150 dernières sont gardées). */
 export function proxyImg(url: string): Promise<string> {
+  // Adresse déjà signée par le serveur (« /api/proxy?url=…&sig=… ») : utilisable telle quelle dans <img>.
+  if (url.startsWith('/api/proxy?')) return Promise.resolve(app.mediaBase + url)
   let p = blobs.get(url)
   if (!p) {
     p = app.proxied(url).then((b) => URL.createObjectURL(b))
@@ -147,3 +149,53 @@ export function proxyImg(url: string): Promise<string> {
   }
   return p
 }
+
+// ---------- GIF figés (réglage « Lire les GIF tout seuls » coupé)
+
+/**
+ * Action sur un <img> de GIF : une fois chargé, sa 1re image est copiée dans un canvas posé par-dessus.
+ * Le GIF ne s'anime qu'au survol / au toucher / au focus du parent (comme Discord).
+ */
+export function gifStill(img: HTMLImageElement, isGif: boolean) {
+  let cv: HTMLCanvasElement | null = null
+  let badge: HTMLSpanElement | null = null
+  let gif = isGif
+  const host = img.parentElement
+  const draw = () => {
+    if (cv || !gif || app.prefs.gifAutoplay || !host || !img.naturalWidth) return
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth
+    c.height = img.naturalHeight
+    try { c.getContext('2d')!.drawImage(img, 0, 0) } catch { return }
+    c.className = 'gif-still'
+    c.setAttribute('aria-hidden', 'true')
+    host.classList.add('gif-host')
+    const b = document.createElement('span')
+    b.className = 'gif-badge'
+    b.textContent = 'GIF'
+    host.append(c, b)
+    cv = c
+    badge = b
+  }
+  const play = () => host?.classList.add('gif-play')
+  const stop = () => host?.classList.remove('gif-play')
+  img.addEventListener('load', draw)
+  if (img.complete) draw()
+  host?.addEventListener('pointerenter', play)
+  host?.addEventListener('pointerleave', stop)
+  host?.addEventListener('focusin', play)
+  host?.addEventListener('focusout', stop)
+  return {
+    update(v: boolean) { gif = v; if (!v) { cv?.remove(); badge?.remove(); cv = badge = null } else draw() },
+    destroy() {
+      img.removeEventListener('load', draw)
+      host?.removeEventListener('pointerenter', play)
+      host?.removeEventListener('pointerleave', stop)
+      host?.removeEventListener('focusin', play)
+      host?.removeEventListener('focusout', stop)
+      cv?.remove()
+      badge?.remove()
+    },
+  }
+}
+export const isGifUrl = (u: string) => /\.gif(\?|#|$)/i.test(u) || /^https:\/\/(media\d*\.tenor\.com|media\d*\.giphy\.com|i\.giphy\.com|static\.klipy\.com)\//i.test(u)

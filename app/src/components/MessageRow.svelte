@@ -45,7 +45,7 @@
   // La barre d'actions n'existe que pendant le survol ou le focus de la ligne (des milliers de nœuds en moins).
   import { untrack } from 'svelte'
   import { app, touch } from '../lib/store.svelte'
-  import { messageParts } from '../lib/rich'
+  import { messageParts, emojiOnly } from '../lib/rich'
   import { openLink } from '../lib/notify'
   import { layer } from '../lib/ui-helpers.svelte'
   import type { Reaction } from '../lib/api'
@@ -76,7 +76,14 @@
   const hideText = $derived(onlyUrl && (embedMedia ?? mediaLike(urls[0])))
   const files = $derived(m.attachments?.length ? m.attachments : null)
   const bubble = $derived(!(files || hideText) || (!!m.content.trim() && !hideText))
-  const showEmbeds = $derived(urls.length > 0 && ctx.editingId !== m.id)
+  // Réglage « Aperçu des liens » coupé : on garde quand même un message qui n'est qu'un GIF / une image.
+  const showEmbeds = $derived(urls.length > 0 && ctx.editingId !== m.id && (app.prefs.embeds || (onlyUrl && mediaLike(urls[0]))))
+  const big = $derived(app.prefs.bigEmoji && !parts && !files && emojiOnly(m.content))
+  /** Spoilers ouverts (par index de morceau). */
+  let opened = $state<Set<number>>(new Set())
+  const spShow = $derived(app.prefs.spoilers === 'show')
+  const reveal = (i: number) => { if (!opened.has(i)) opened = new Set([...opened, i]) }
+  const profile = (e: Event) => { e.stopPropagation(); app.openProfile(m.author_id, e.currentTarget as Element) }
   const lpH = touch
     ? { onpointerdown: (e: PointerEvent) => ctx.pDown(e, m), onpointermove: (e: PointerEvent) => ctx.pMove(e), onpointerup: () => ctx.cancelLp(), onpointercancel: () => ctx.cancelLp(), onpointerleave: () => ctx.cancelLp(), oncontextmenu: (e: Event) => e.preventDefault() }
     : {}
@@ -112,19 +119,19 @@
 <div bind:this={row} class="row mrow" class:msg={live} class:me={mine} class:flash={ctx.flashId === m.id} class:editing={ctx.editingId === m.id} class:hold class:fl={flip} class:first
   data-mid={m.id} role="article" aria-label="{who}{time ? ', ' + time : ''}" tabindex={ctx.rovingId === m.id ? 0 : -1}
   onpointerover={over} onpointerout={out} onfocusin={fin} onfocusout={fout}>
-  <span class="ava">{#if first}<Avatar name={who} seed={m.author_id} size={32} border={0} />{/if}</span>
+  <span class="ava">{#if first}<Avatar name={who} seed={m.author_id} size={32} border={0} onclick={profile} label="Profil de {who}" />{/if}</span>
   <div class="mcol">
     {#if m.reply_to}
       {@const rt = m.reply_to}
       <button type="button" class="rq" onclick={() => ctx.jump(rt.id)} title="Voir le message d'origine"><span aria-hidden="true">↪</span> <b>{app.user(rt.author_id)?.display_name ?? 'Ancien membre'}</b> <span class="rqt">{rt.content || 'Pièce jointe'}{rt.content.length >= 120 ? '…' : ''}</span></button>
     {/if}
-    {#if !bubble && first}<div class="mhead"><b class="who">{who}</b> <span class="tm">{time}</span></div>{/if}
+    {#if !bubble && first}<div class="mhead"><button type="button" class="who wb" onclick={profile}>{who}</button> <span class="tm">{time}</span></div>{/if}
     {#if bubble}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="bub" class:ment
+    <div class="bub" class:ment class:big
       onpointerdown={touch ? (e) => ctx.pDown(e, m) : undefined} onpointermove={touch ? ctx.pMove : undefined} onpointerup={touch ? ctx.cancelLp : undefined}
       onpointercancel={touch ? ctx.cancelLp : undefined} onpointerleave={touch ? ctx.cancelLp : undefined}
-      oncontextmenu={touch ? (e) => e.preventDefault() : undefined}>{#if first}<b class="who">{who}</b> <span class="tm">{time}</span><br>{/if}{#if parts}{#each parts as p, i (i)}{#if p.kind === 'link'}<a href={p.t} onclick={(e) => { e.preventDefault(); openLink(p.t) }} rel="noopener noreferrer">{p.t}</a>{:else if p.kind === 'at'}<span class="at" class:self={p.self}>{p.t}</span>{:else}{p.t}{/if}{/each}{:else}{m.content}{/if}{#if m.edited_at}<span class="edt" title="Modifié le {fullFmt.format(new Date(m.edited_at))}">(modifié)</span>{/if}
+      oncontextmenu={touch ? (e) => e.preventDefault() : undefined}>{#if first}<button type="button" class="who wb" onclick={profile}>{who}</button> <span class="tm">{time}</span><br>{/if}{#if parts}{#each parts as p, i (i)}{#if p.kind === 'sp'}{#if spShow || opened.has(i)}<span class="sp on">{p.t}</span>{:else}<span class="sp" role="button" tabindex="0" title="Spoiler : clique pour voir" onclick={(e) => { e.stopPropagation(); reveal(i) }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reveal(i) } }}>{p.t}</span>{/if}{:else if p.kind === 'link'}<a href={p.t} onclick={(e) => { e.preventDefault(); openLink(p.t) }} rel="noopener noreferrer">{p.t}</a>{:else if p.kind === 'at'}<span class="at" class:self={p.self}>{p.t}</span>{:else}{p.t}{/if}{/each}{:else}{m.content}{/if}{#if m.edited_at}<span class="edt" title="Modifié le {fullFmt.format(new Date(m.edited_at))}">(modifié)</span>{/if}
       {#if invite}
         <span class="inv">
           <span style="flex:1;min-width:0"><b style="display:block;font-size:13px">Invitation à un serveur</b><span style="font:12px 'JetBrains Mono',monospace;color:var(--muted)">{invite}</span></span>
@@ -185,6 +192,17 @@
   :global(.t) .media { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
   .tm { opacity: .85 }
   .bub a { color: inherit; text-decoration: underline }
+  .bub.big { font-size: 2.6em; line-height: 1.2; background: none !important; border-color: transparent !important; box-shadow: none !important; padding: 2px 4px }
+  .bub.big .who, .bub.big .tm { font-size: 14px }
+  /* Décorations d'avatar dans le chat : figées, animées seulement au survol du message (comme Discord). */
+  .ava :global(.dk *) { animation-play-state: paused }
+  .row:hover .ava :global(.dk *), .row:focus-within .ava :global(.dk *) { animation-play-state: running }
+  .wb { all: unset; cursor: pointer; font-weight: 700; font-size: 12px }
+  .wb:hover { text-decoration: underline }
+  .wb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px }
+  .sp { background: color-mix(in srgb, var(--text) 85%, transparent); color: transparent; border-radius: 4px; padding: 0 2px; cursor: pointer; transition: background .2s, color .2s; user-select: none }
+  .sp:hover { background: color-mix(in srgb, var(--text) 70%, transparent) }
+  .sp.on { background: color-mix(in srgb, var(--text) 12%, transparent); color: inherit; cursor: auto; user-select: text }
   .flash .bub, .editing .bub { box-shadow: 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 45%, transparent) }
   .me.flash .bub, .me.editing .bub { box-shadow: 0 0 0 2px var(--text) }
   .at { font-weight: 700; color: var(--accent) }

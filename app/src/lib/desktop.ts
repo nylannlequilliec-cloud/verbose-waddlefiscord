@@ -9,6 +9,11 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !/Android|iPhone|iPad/i.test(navigator.userAgent)
 export const windows = desktop && /Windows/i.test(navigator.userAgent)
 
+/** Windows : cache la barre « … partage votre écran » de WebView2 (comme son bouton « Masquer »). */
+export function hideShareBar() {
+  if (windows) invoke('hide_share_bar').catch(() => {})
+}
+
 /** « Fermer = réduire dans la barre des tâches ». Renvoie false si l'icône n'existe pas. */
 export async function setCloseToTray(on: boolean): Promise<boolean> {
   if (!desktop) return false

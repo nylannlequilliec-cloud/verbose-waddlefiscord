@@ -95,6 +95,7 @@
   :global(.agrad .tab.on),:global(.agrad .nb.on),:global(.agrad .pill.on),:global(.agrad .seg.on),:global(.agrad .sw.on),:global(.agrad [style*="background:var(--accent)"]){background:var(--accent-bg)!important}
   /* Messages : taille du texte, espacement, densité, style à plat. */
   :global(.fz .msgs .bub){font-size:var(--chat-fs)!important}
+  :global(.fz .msgs .bub.big){font-size:calc(var(--chat-fs) * 2.6)!important}
   :global(.fz .msgs){gap:var(--msg-gap)!important}
   :global(.dense .msgs .bub){padding:4px 10px!important;line-height:1.35!important}
   :global(.dense .msgs .mrow.first){margin-top:3px!important}

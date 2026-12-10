@@ -166,7 +166,7 @@
       let day = ''
       if (d !== prevDay) { day = fmtDay(at); prevDay = d; prevAuthor = '' }
       // Une réponse rouvre toujours un bloc (avec nom et heure) : la citation s'affiche au-dessus.
-      meta.set(m.id, { first: m.author_id !== prevAuthor || t - prevTime > 5 * 60_000 || !!m.reply_to, day })
+      meta.set(m.id, { first: !app.prefs.group || m.author_id !== prevAuthor || t - prevTime > 5 * 60_000 || !!m.reply_to, day })
       prevAuthor = m.author_id; prevTime = t
       msgs.push(m)
     }

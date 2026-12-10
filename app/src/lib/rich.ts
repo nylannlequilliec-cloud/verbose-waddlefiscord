@@ -57,10 +57,20 @@ export function splitMentions(text: string, known: (u: string) => boolean): { at
 
 // ---------- Découpage d'un message pour l'affichage (liens + mentions), mis en cache
 
-export type Part = { kind: 'link' | 'at' | 'txt'; t: string; self?: boolean }
+export type Part = { kind: 'link' | 'at' | 'txt' | 'sp'; t: string; self?: boolean }
 /** Liens http(s) : la ponctuation finale (point, virgule, parenthèse fermante…) reste en dehors du lien. */
 export const URL_RE = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g
+const SPOILER_RE = /\|\|([\s\S]+?)\|\|/
 const MAX = 4000
+
+/** Message fait seulement de 1 à 27 emojis (affiché en grand, comme Discord). */
+const EMOJI_ONLY = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u200d|\ufe0f|\u20e3|[\u{1F3FB}-\u{1F3FF}]|\s)+$/u
+export function emojiOnly(text: string): boolean {
+  const t = text.trim()
+  if (!t || t.length > 120 || !EMOJI_ONLY.test(t)) return false
+  const n = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t.replace(/\s+/g, ''))].length
+  return n > 0 && n <= 27
+}
 const cache = new Map<string, { known: Set<string>; me: string; parts: Part[] | null }>()
 
 /**
@@ -71,12 +81,16 @@ export function messageParts(key: string, text: string, known: Set<string>, me =
   const hit = cache.get(key)
   if (hit && hit.known === known && hit.me === me) return hit.parts
   let parts: Part[] | null = null
-  if (text.includes('://') || text.includes('@')) {
+  if (text.includes('://') || text.includes('@') || text.includes('||')) {
     const out: Part[] = []
-    text.split(URL_RE).forEach((p, i) => {
-      if (i % 2 === 1) { out.push({ kind: 'link', t: p }); return }
-      if (!p) return
-      for (const s of splitMentions(p, (u) => known.has(u))) out.push({ kind: s.at ? 'at' : 'txt', t: s.t, self: s.at && s.t.slice(1).toLowerCase() === me })
+    // ||spoiler|| d'abord (son contenu reste du texte brut), puis liens et mentions dans le reste.
+    text.split(SPOILER_RE).forEach((chunk, j) => {
+      if (j % 2 === 1) { out.push({ kind: 'sp', t: chunk }); return }
+      chunk.split(URL_RE).forEach((p, i) => {
+        if (i % 2 === 1) { out.push({ kind: 'link', t: p }); return }
+        if (!p) return
+        for (const s of splitMentions(p, (u) => known.has(u))) out.push({ kind: s.at ? 'at' : 'txt', t: s.t, self: s.at && s.t.slice(1).toLowerCase() === me })
+      })
     })
     if (out.some((p) => p.kind !== 'txt')) parts = out
   }
