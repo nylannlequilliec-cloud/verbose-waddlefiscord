@@ -1,5 +1,7 @@
 // Test bout à bout : deux comptes, une discussion directe, un message reçu en temps réel.
 // Usage : node scripts/e2e.mjs [http://localhost:8080] [code-invitation]
+// Facultatif : LIVEKIT_API_KEY et LIVEKIT_API_SECRET (ceux du serveur) pour tester aussi des webhooks LiveKit signés.
+import { createHash, createHmac } from 'node:crypto'
 const BASE = process.argv[2] ?? 'http://localhost:8080'
 const INVITE = process.argv[3] ?? 'fiscord-dev'
 const rnd = Math.random().toString(36).slice(2, 7)
@@ -13,6 +15,19 @@ async function call(method, path, body, token) {
   })
   return { status: r.status, body: await r.json().catch(() => null) }
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// Ouvre une WebSocket du gateway : ses événements, et une promesse résolue à sa fermeture (code, raison).
+async function openWs(token) {
+  const sock = new WebSocket(BASE.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(token))
+  const evs = []
+  sock.onmessage = (m) => evs.push(JSON.parse(m.data))
+  const closed = new Promise((res) => { sock.onclose = (e) => res({ code: e.code, reason: e.reason }) })
+  await new Promise((res) => { sock.onopen = res; sock.onerror = res })
+  await sleep(200)
+  return { sock, events: evs, closed }
+}
+const closedWithin = (w, ms = 3000) => Promise.race([w.closed, sleep(ms).then(() => null)])
 
 const bad = await call('POST', '/api/register', { username: 'x' + rnd, password: 'motdepasse1', invite: 'faux' })
 assert(bad.status === 403, 'mauvais code d\'invitation refusé')
@@ -87,6 +102,19 @@ const pw = await call('POST', '/api/me/password', { current: 'motdepasse2', new:
 assert(pw.status === 200, 'mot de passe changé')
 const relog = await call('POST', '/api/login', { username: 'hugo' + rnd, password: 'nouveaumdp2' })
 assert(relog.status === 200, 'connexion avec le nouveau mot de passe')
+
+// Sessions révoquées : la WebSocket d'un autre appareil est fermée tout de suite (code 4001).
+const phone = await openWs(relog.body.token)
+assert(phone.events[0]?.type === 'hello', 'un 2e appareil de Hugo ouvre le gateway')
+const pw2 = await call('POST', '/api/me/password', { current: 'nouveaumdp2', new: 'nouveaumdp3' }, b.token)
+assert(pw2.status === 200, 'mot de passe changé depuis le 1er appareil')
+const cut = await closedWithin(phone)
+assert(cut?.code === 4001 && cut.reason === 'session_revoked', `l'autre appareil est déconnecté du gateway (4001 session_revoked, reçu ${JSON.stringify(cut)})`)
+assert(ws.readyState === WebSocket.OPEN, 'la WebSocket de l\'appareil qui a changé le mot de passe reste ouverte')
+assert((await call('GET', '/api/me', null, relog.body.token)).status === 401, 'l\'ancienne session est refusée en REST')
+const ghost = await openWs('session-inexistante')
+const ghostCut = await closedWithin(ghost)
+assert(ghostCut?.code === 4001, 'gateway avec une session inconnue : fermé avec 4001')
 const hist = (await call('GET', `/api/conversations/${dm.id}/messages`, null, b.token)).body
 assert(hist.length === 1 && hist[0].id === sent.id, 'historique correct')
 
@@ -97,7 +125,6 @@ const anon = await call('GET', '/api/conversations')
 assert(anon.status === 401, 'sans jeton : refusé')
 
 // ---------------------------------------------------------------- serveurs (guilds)
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const badName = await call('POST', '/api/guilds', { name: '   ' }, a.token)
 assert(badName.status === 400, 'serveur : nom vide refusé')
 const g = (await call('POST', '/api/guilds', { name: '  Les potes  ' }, a.token)).body
@@ -293,9 +320,20 @@ const dConvs = (await call('GET', '/api/conversations', null, d.token)).body
 const dGuilds = (await call('GET', '/api/guilds', null, d.token)).body
 assert(dConvs.length === 0 && dGuilds.length === 0, 'un nouvel inscrit n\'a aucune discussion ni serveur')
 
+// --- webhooks LiveKit : signature obligatoire
+const hook = (body, auth) => fetch(BASE + '/api/livekit/webhook', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/webhook+json', ...(auth ? { Authorization: auth } : {}) },
+  body: JSON.stringify(body),
+}).then((r) => r.status)
+const fakeLeft = { event: 'participant_left', room: { name: dm.id }, participant: { identity: a.user.id, sid: 'PA_x' } }
+assert(await hook(fakeLeft, 'eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ4In0.c2lnbmF0dXJl') === 401, 'webhook LiveKit : signature fausse refusée (401)')
+assert(await hook(fakeLeft) === 401, 'webhook LiveKit : sans signature, refusé (401)')
+
 // --- appels vocaux (si le serveur a LiveKit configuré)
 const vs0 = await call('GET', '/api/voice/states', null, a.token)
 assert(vs0.status === 200 && Array.isArray(vs0.body), 'voice/states répond')
+const wsA = await openWs(a.token)
 events.length = 0
 const vj = await call('POST', '/api/voice/join', { room_id: dm.id }, a.token)
 if (vj.status === 503 || (vj.status >= 400 && /appels/.test(vj.body?.error ?? ''))) {
@@ -316,14 +354,103 @@ if (vj.status === 503 || (vj.status >= 400 && /appels/.test(vj.body?.error ?? ''
     const r = await call('POST', '/api/voice/join', { room_id: vch.id }, a.token)
     assert(r.status === 200 && r.body.kind === 'channel', 'entrer dans un salon vocal de son serveur')
     assert((await call('POST', '/api/voice/join', { room_id: vch.id }, b.token)).status === 404, 'salon vocal refusé à un non-membre')
+    await sleep(200)
+    assert(wsA.events.some((e) => e.type === 'voice_ended' && e.room_id === dm.id && e.reason === 'replaced'), 'changer d\'appel : voice_ended (replaced) pour l\'ancien appel')
+    assert((await call('POST', '/api/voice/leave', { room_id: dm.id }, a.token)).status === 204, 'quitter un ancien appel (room_id) : sans effet')
+    assert((await call('GET', '/api/voice/states', null, a.token)).body.some((v) => v.room_id === vch.id && v.user_ids.includes(a.user.id)), '... on reste dans l\'appel en cours')
   }
   events.length = 0
   assert((await call('POST', '/api/voice/leave', null, a.token)).status === 204, 'quitter l\'appel')
   await sleep(200)
   const vs = (await call('GET', '/api/voice/states', null, a.token)).body
   assert(!vs.some((v) => v.room_id === last), 'plus personne dans l\'appel après être parti')
+
+  // ring: false (reconnexion après une coupure) : on rejoint sans faire sonner
+  events.length = 0
+  const quiet = await call('POST', '/api/voice/join', { room_id: dm.id, ring: false }, a.token)
+  assert(quiet.status === 200, 'rejoindre avec ring: false')
+  await sleep(300)
+  assert(!events.some((e) => e.type === 'call_ring'), 'ring: false : ça ne sonne pas chez l\'autre')
+  assert(events.some((e) => e.type === 'voice_state' && e.room_id === dm.id && e.user_ids.includes(a.user.id)), 'ring: false : voice_state envoyé quand même')
+
+  // Webhooks signés (si la clé LiveKit est fournie au test) : LiveKit dit que Léa est partie → elle sort de l'appel.
+  const KEY = process.env.LIVEKIT_API_KEY, SECRET = process.env.LIVEKIT_API_SECRET
+  if (KEY && SECRET) {
+    const b64 = (x) => Buffer.from(x).toString('base64url')
+    const signed = (body) => {
+      const raw = JSON.stringify(body)
+      const now = Math.floor(Date.now() / 1000)
+      const claims = { iss: KEY, nbf: now - 5, exp: now + 300, sha256: createHash('sha256').update(raw).digest('base64') }
+      const unsigned = b64('{"alg":"HS256","typ":"JWT"}') + '.' + b64(JSON.stringify(claims))
+      return { raw, auth: unsigned + '.' + createHmac('sha256', SECRET).update(unsigned).digest('base64url') }
+    }
+    const send = ({ raw, auth }) => fetch(BASE + '/api/livekit/webhook', { method: 'POST', headers: { 'Content-Type': 'application/webhook+json', Authorization: auth }, body: raw }).then((r) => r.status)
+    const joinedEv = signed({ event: 'participant_joined', room: { name: dm.id }, participant: { identity: a.user.id, sid: 'PA_test1' } })
+    assert(await send(joinedEv) === 200, 'webhook signé accepté (participant_joined)')
+    const tampered = signed({ event: 'room_finished', room: { name: dm.id } })
+    tampered.raw = tampered.raw.replace('room_finished', 'room_started')
+    assert(await send(tampered) === 401, 'webhook signé mais corps modifié : refusé (401)')
+    events.length = 0
+    wsA.events.length = 0
+    assert(await send(signed({ event: 'participant_left', room: { name: dm.id }, participant: { identity: a.user.id, sid: 'PA_ancien' } })) === 200, 'webhook participant_left d\'une ancienne session')
+    await sleep(200)
+    assert((await call('GET', '/api/voice/states', null, b.token)).body.some((v) => v.room_id === dm.id), '... ignoré (autre session LiveKit)')
+    assert(await send(signed({ event: 'participant_left', room: { name: dm.id }, participant: { identity: a.user.id, sid: 'PA_test1' } })) === 200, 'webhook participant_left de la session en cours')
+    await sleep(300)
+    assert(events.some((e) => e.type === 'voice_state' && e.room_id === dm.id && e.user_ids.length === 0), 'LiveKit a perdu Léa : appel vide pour Hugo (voice_state)')
+    assert(wsA.events.some((e) => e.type === 'voice_ended' && e.room_id === dm.id && e.reason === 'left'), '... et voice_ended (left) pour Léa')
+  } else {
+    console.log('(LIVEKIT_API_KEY / LIVEKIT_API_SECRET absents : webhooks signés non testés)')
+  }
+  await call('POST', '/api/voice/leave', null, a.token)
+
+  // Expulsé pendant un appel de salon vocal : voice_ended (kicked), et l'appel se vide pour les autres
+  if (vch) {
+    const inv3 = (await call('POST', `/api/guilds/${g3.id}/invites`, {}, a.token)).body
+    assert((await call('POST', `/api/invites/${inv3.code}`, null, b.token)).status === 200, 'Hugo rejoint le serveur vocal')
+    const hj = await call('POST', '/api/voice/join', { room_id: vch.id }, b.token)
+    assert(hj.status === 200 && hj.body.kind === 'channel', 'Hugo entre dans le salon vocal')
+    await sleep(200)
+    events.length = 0
+    wsA.events.length = 0
+    assert((await call('DELETE', `/api/guilds/${g3.id}/members/${b.user.id}`, null, a.token)).status === 204, 'Léa expulse Hugo pendant l\'appel')
+    await sleep(300)
+    assert(events.some((e) => e.type === 'voice_ended' && e.room_id === vch.id && e.reason === 'kicked'), 'l\'expulsé reçoit voice_ended (kicked)')
+    assert(wsA.events.some((e) => e.type === 'voice_state' && e.room_id === vch.id && !e.user_ids.includes(b.user.id)), 'les autres voient l\'appel sans lui')
+    assert(!(await call('GET', '/api/voice/states', null, a.token)).body.some((v) => v.room_id === vch.id), 'plus personne dans le salon vocal')
+
+    // Salon vocal supprimé pendant un appel : voice_ended (deleted)
+    await call('POST', `/api/invites/${inv3.code}`, null, b.token)
+    assert((await call('POST', '/api/voice/join', { room_id: vch.id }, b.token)).status === 200, 'Hugo revient dans le salon vocal')
+    await sleep(200)
+    events.length = 0
+    wsA.events.length = 0
+    assert((await call('DELETE', `/api/channels/${vch.id}`, null, a.token)).status === 204, 'Léa supprime le salon vocal pendant l\'appel')
+    await sleep(300)
+    assert(events.some((e) => e.type === 'voice_ended' && e.room_id === vch.id && e.reason === 'deleted'), 'celui qui y était reçoit voice_ended (deleted)')
+    assert(wsA.events.some((e) => e.type === 'voice_state' && e.room_id === vch.id && e.user_ids.length === 0), 'l\'appel du salon supprimé est vide pour les autres')
+    assert((await call('POST', '/api/voice/join', { room_id: vch.id }, b.token)).status === 404, 'salon vocal supprimé : on ne peut plus y entrer')
+  }
   await call('DELETE', `/api/guilds/${g3.id}`, null, a.token)
 }
+wsA.sock.close()
+
+// Présence et changements de nom : seulement aux contacts
+const dWs = await openWs(d.token)
+assert(dWs.events[0]?.type === 'hello' && !dWs.events[0].online.includes(b.user.id) && dWs.events[0].online.includes(d.user.id), 'hello : un inconnu ne voit pas qui est en ligne')
+const watcher = await openWs(a.token)
+assert(watcher.events[0]?.online.includes(b.user.id), 'hello : Léa voit son ami Hugo en ligne')
+await call('PATCH', '/api/me', { display_name: 'Hugo C.' }, b.token)
+await sleep(300)
+assert(watcher.events.some((e) => e.type === 'user_updated' && e.user.display_name === 'Hugo C.'), 'user_updated envoyé aux amis')
+const leak = dWs.events.filter((e) => (e.type === 'user_updated' && e.user.id !== d.user.id) || (e.type === 'presence' && e.user_id !== d.user.id))
+assert(leak.length === 0, `ni user_updated ni présence des autres pour un inconnu (${JSON.stringify(leak)})`)
+watcher.sock.close()
+
+// Déconnexion partout : la WebSocket est fermée avec 4001
+await call('POST', '/api/logout-all', null, d.token)
+const dCut = await closedWithin(dWs)
+assert(dCut?.code === 4001 && dCut.reason === 'session_revoked', 'déconnexion partout : gateway fermé (4001)')
 
 ws.close()
 console.log('\nTous les tests passent.')

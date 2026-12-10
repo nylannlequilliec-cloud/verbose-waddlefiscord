@@ -1,3 +1,4 @@
+mod admin;
 mod auth;
 mod error;
 mod gateway;
@@ -9,7 +10,7 @@ mod routes;
 mod state;
 mod voice;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::routing::get;
 use sqlx::postgres::PgPoolOptions;
@@ -20,6 +21,16 @@ use crate::state::AppState;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = dotenvy::dotenv();
+    // TLS (Postgres, API LiveKit) : rustls avec ring, sans OpenSSL ni compilation C d'aws-lc.
+    #[allow(deprecated)] // « pas de post-quantique » : sans importance pour ces liaisons.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // Commandes d'administration : `fiscord-server reset-password <pseudo>`.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return admin::run(&args).await;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -46,8 +57,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Appels : LIVEKIT_URL (wss://…), LIVEKIT_API_KEY et LIVEKIT_API_SECRET. Sans eux, les appels sont désactivés.
     let livekit = match (std::env::var("LIVEKIT_URL"), std::env::var("LIVEKIT_API_KEY"), std::env::var("LIVEKIT_API_SECRET")) {
         (Ok(url), Ok(key), Ok(secret)) if !url.is_empty() && !key.is_empty() && secret.len() >= 32 => {
-            tracing::info!("appels activés via {url}");
-            Some(Arc::new(state::LiveKit { url, key, secret }))
+            // API LiveKit (sortir quelqu'un d'un appel) : LIVEKIT_HTTP_URL, ou LIVEKIT_URL en http(s).
+            let http_url = voice::http_url(&url, std::env::var("LIVEKIT_HTTP_URL").ok().as_deref());
+            let http = reqwest::Client::builder().timeout(Duration::from_secs(5)).no_proxy().build()?;
+            tracing::info!("appels activés via {url} (API LiveKit : {http_url})");
+            Some(Arc::new(state::LiveKit { url, http_url, key, secret, http }))
         }
         _ => {
             tracing::warn!("LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET (32+ caractères) absents : appels désactivés");
@@ -78,7 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = routes::router()
         .route("/ws", get(gateway::ws_handler))
-        .layer(CorsLayer::permissive())
+        // Le navigateur garde la réponse CORS 2 h : plus de requête OPTIONS avant chaque appel.
+        .layer(CorsLayer::permissive().max_age(Duration::from_secs(7200)))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

@@ -71,3 +71,26 @@ LiveKit compris (étape 3). Les 8 To de trafic mensuel suffisent largement pour 
 ```bash
 cd ~/fiscord && git pull && docker compose up -d --build
 ```
+
+## Un ami a oublié son mot de passe
+
+Sur le VPS, dans le dossier du compose :
+
+```bash
+docker compose exec server fiscord-server reset-password <pseudo>
+```
+
+La commande affiche un nouveau mot de passe aléatoire (du type `k7mq-2xpa-vn4r-h8tc`) à lui transmettre,
+et ferme toutes ses sessions : ses appareils encore ouverts sont déconnectés dans la minute.
+Il se reconnecte avec ce mot de passe puis le change dans Paramètres.
+(Avec le compose Hostinger : `docker compose -f deploy/hostinger-compose.yml exec server fiscord-server reset-password <pseudo>`,
+ou le nom du conteneur avec `docker exec`.)
+
+## Appels : LiveKit prévient le serveur
+
+Dans `deploy/hostinger-compose.yml`, LiveKit envoie ses événements (quelqu'un entre ou sort d'un appel, salle fermée)
+à `http://server:8080/api/livekit/webhook`, signés avec la clé d'API : le serveur sait ainsi qui est vraiment en appel,
+même si un PC perd le réseau alors que le téléphone reste ouvert. Le serveur appelle aussi l'API de LiveKit
+(`LIVEKIT_HTTP_URL=http://livekit:7880`, en interne) pour sortir d'un appel une personne expulsée, ou tout le monde
+quand un salon vocal ou un serveur est supprimé. Sans `LIVEKIT_HTTP_URL`, l'adresse est déduite de `LIVEKIT_URL`
+(`wss://` devient `https://`).

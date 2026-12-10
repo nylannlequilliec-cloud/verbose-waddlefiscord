@@ -21,8 +21,9 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     models::{ServerEvent, User},
-    routes::{ev, get_user},
+    routes::{ev, get_user, share_presence},
     state::AppState,
+    voice::{self, End},
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -487,8 +488,16 @@ async fn delete_guild(
 ) -> AppResult<StatusCode> {
     require(guild_role(&state.db, gid, uid).await?, Action::DeleteGuild)?;
     let members = guild_member_ids(&state, gid).await?;
+    let voice_channels: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM channels WHERE guild_id = $1 AND kind = 'voice'")
+        .bind(gid)
+        .fetch_all(&state.db)
+        .await?;
     // Cascade : salons, conversations des salons (et leurs messages), membres, invitations, bannis.
     sqlx::query("DELETE FROM guilds WHERE id = $1").bind(gid).execute(&state.db).await?;
+    // Ceux qui étaient en appel dans un salon vocal du serveur en sont sortis (et de LiveKit).
+    for ch in voice_channels {
+        voice::drop_room(&state, ch, End::Deleted).await;
+    }
     for m in members {
         send_removed(&state, gid, m);
     }
@@ -536,6 +545,7 @@ async fn leave_guild(
     let mut tx = state.db.begin().await?;
     remove_member(&mut tx, gid, uid).await?;
     tx.commit().await?;
+    voice::drop_from_guild(&state, gid, uid, End::Left).await;
     send_removed(&state, gid, uid);
     notify_guild(&state, gid).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -602,6 +612,8 @@ async fn kick_member(
     let mut tx = state.db.begin().await?;
     remove_member(&mut tx, gid, target).await?;
     tx.commit().await?;
+    // Expulsé pendant un appel du serveur : sorti de l'appel et de LiveKit.
+    voice::drop_from_guild(&state, gid, target, End::Kicked).await;
     send_removed(&state, gid, target);
     notify_guild(&state, gid).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -623,6 +635,7 @@ async fn ban_member(
         .await?;
     let was_member = remove_member(&mut tx, gid, target).await?;
     tx.commit().await?;
+    voice::drop_from_guild(&state, gid, target, End::Kicked).await;
     if was_member {
         send_removed(&state, gid, target);
     }
@@ -753,6 +766,10 @@ async fn delete_channel(
         sqlx::query("DELETE FROM conversations WHERE id = $1").bind(conv).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    // Salon vocal supprimé pendant un appel : tout le monde en est sorti (et de LiveKit).
+    if ch.kind == "voice" {
+        voice::drop_room(&state, cid, End::Deleted).await;
+    }
     notify_guild(&state, ch.guild_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -917,6 +934,8 @@ async fn join_invite(
         return Ok(Json(load_guild(&state, gid, uid).await?));
     }
     tx.commit().await?;
+    // Le nouveau venu et les membres apprennent qui est en ligne.
+    share_presence(&state, uid, &guild_member_ids(&state, gid).await?);
     notify_guild(&state, gid).await?;
     Ok(Json(load_guild(&state, gid, uid).await?))
 }

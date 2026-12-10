@@ -107,6 +107,9 @@ pub struct SearchHit {
     pub relation: &'static str,
 }
 
+/// Nombre maximum de personnes dans un groupe (créateur compris).
+pub const MAX_GROUP_MEMBERS: usize = 25;
+
 #[derive(Deserialize)]
 pub struct AddMembersReq {
     pub member_ids: Vec<Uuid>,
@@ -165,6 +168,11 @@ pub enum ServerEvent<'a> {
     VoiceState { room_id: Uuid, kind: &'static str, user_ids: &'a [Uuid] },
     /// Quelqu'un lance un appel dans une discussion dont je fais partie : ça sonne.
     CallRing { conversation_id: Uuid, from: Uuid },
+    /// Le serveur m'a sorti de l'appel `room_id` (et de LiveKit) : l'app raccroche si c'est son appel.
+    /// reason : "deleted" (salon / serveur supprimé), "kicked" (expulsé ou banni),
+    /// "left" (j'ai quitté le serveur / le groupe, ou LiveKit m'a perdu),
+    /// "replaced" (j'ai rejoint un autre appel, peut-être depuis un autre appareil).
+    VoiceEnded { room_id: Uuid, reason: &'static str },
 }
 
 /// Events clients send over the gateway.

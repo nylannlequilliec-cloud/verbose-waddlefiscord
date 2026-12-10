@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use axum::{
     extract::{Path, Query, State},
@@ -176,7 +176,10 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<
 
 async fn logout_all(State(state): State<AppState>, AuthUser(uid): AuthUser) -> AppResult<Json<serde_json::Value>> {
     sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(uid).execute(&state.db).await?;
-    state.kick_user(uid);
+    // Toutes les apps ouvertes (celle-ci comprise) sont déconnectées : WebSocket fermée avec 4001,
+    // et sorties de l'appel en cours (et de LiveKit).
+    state.close_sessions(uid, None);
+    crate::voice::drop_everywhere(&state, uid, crate::voice::End::Left).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -199,7 +202,9 @@ async fn update_me(
         .execute(&state.db)
         .await?;
     let user = get_user(&state, uid).await?;
-    state.send_to_all(&ev(&ServerEvent::UserUpdated { user: &user }));
+    // Seulement aux personnes qui me connaissent (amis, demandes en cours, groupes et serveurs communs).
+    let to = contacts_of(&state, uid, true).await?;
+    state.send_to_users(&to, &ev(&ServerEvent::UserUpdated { user: &user }));
     Ok(Json(user))
 }
 
@@ -231,9 +236,11 @@ async fn change_password(
     let keep = bearer(&headers).map(token_hash).unwrap_or_default();
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token <> $2")
         .bind(uid)
-        .bind(keep)
+        .bind(&keep)
         .execute(&state.db)
         .await?;
+    // ... et leurs WebSockets sont fermées tout de suite (code 4001).
+    state.close_sessions(uid, Some(&keep));
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -252,6 +259,39 @@ pub async fn are_friends(state: &AppState, a: Uuid, b: Uuid) -> AppResult<bool> 
     .bind(hi)
     .fetch_one(&state.db)
     .await?)
+}
+
+/// Les « contacts » d'une personne, elle comprise : amis (et, si `pending`, demandes en cours),
+/// membres de ses discussions et de ses serveurs. Eux seuls voient sa présence et ses changements de nom.
+pub async fn contacts_of(state: &AppState, uid: Uuid, pending: bool) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT $1::uuid
+         UNION SELECT CASE WHEN f.user_low = $1 THEN f.user_high ELSE f.user_low END
+               FROM friendships f WHERE (f.user_low = $1 OR f.user_high = $1) AND (f.accepted OR $2)
+         UNION SELECT b.user_id FROM conversation_members a
+               JOIN conversation_members b ON b.conversation_id = a.conversation_id WHERE a.user_id = $1
+         UNION SELECT b.user_id FROM guild_members a
+               JOIN guild_members b ON b.guild_id = a.guild_id WHERE a.user_id = $1",
+    )
+    .bind(uid)
+    .bind(pending)
+    .fetch_all(&state.db)
+    .await?)
+}
+
+/// `a` et `others` viennent de devenir contacts (ami accepté, groupe ou serveur en commun) :
+/// chacun apprend tout de suite si l'autre est en ligne.
+pub fn share_presence(state: &AppState, a: Uuid, others: &[Uuid]) {
+    let a_online = state.is_online(a);
+    let a_ev = ev(&ServerEvent::Presence { user_id: a, online: true });
+    for o in others.iter().copied().filter(|o| *o != a) {
+        if a_online {
+            state.send_to_user(o, &a_ev);
+        }
+        if state.is_online(o) {
+            state.send_to_user(a, &ev(&ServerEvent::Presence { user_id: o, online: true }));
+        }
+    }
 }
 
 async fn friends_of(state: &AppState, uid: Uuid) -> AppResult<Friends> {
@@ -382,6 +422,7 @@ async fn request_friend(
                 .bind(hi)
                 .execute(&state.db)
                 .await?;
+            share_presence(&state, uid, &[target]);
         }
         None => {
             sqlx::query("INSERT INTO friendships (user_low, user_high, requested_by) VALUES ($1, $2, $3)")
@@ -417,6 +458,7 @@ async fn accept_friend(
     if n == 0 {
         return Err(AppError::NotFound);
     }
+    share_presence(&state, uid, &[other]);
     let e = ev(&ServerEvent::FriendsChanged);
     state.send_to_user(uid, &e);
     state.send_to_user(other, &e);
@@ -462,40 +504,73 @@ pub async fn member_ids(state: &AppState, conv: Uuid) -> AppResult<Vec<Uuid>> {
 
 /// `viewer` sert à compter ses messages non lus.
 pub async fn load_conversation(state: &AppState, id: Uuid, viewer: Option<Uuid>) -> AppResult<Conversation> {
-    let (name, is_group): (Option<String>, bool) =
-        sqlx::query_as("SELECT name, is_group FROM conversations WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or(AppError::NotFound)?;
-    let members = sqlx::query_as::<_, User>(
-        "SELECT u.id, u.username, u.display_name FROM users u
-         JOIN conversation_members m ON m.user_id = u.id
-         WHERE m.conversation_id = $1 ORDER BY m.joined_at",
+    load_conversations(state, &[id], viewer).await?.pop().ok_or(AppError::NotFound)
+}
+
+/// Plusieurs discussions d'un coup, dans l'ordre de `ids` (celles qui n'existent pas sont omises) :
+/// 4 requêtes au total, quel que soit le nombre de discussions.
+pub async fn load_conversations(state: &AppState, ids: &[Uuid], viewer: Option<Uuid>) -> AppResult<Vec<Conversation>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let heads: Vec<(Uuid, Option<String>, bool)> =
+        sqlx::query_as("SELECT id, name, is_group FROM conversations WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(&state.db)
+            .await?;
+    let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT m.conversation_id, u.id, u.username, u.display_name FROM conversation_members m
+         JOIN users u ON u.id = m.user_id
+         WHERE m.conversation_id = ANY($1) ORDER BY m.joined_at",
     )
-    .bind(id)
+    .bind(ids)
     .fetch_all(&state.db)
     .await?;
-    let last_message = sqlx::query_as::<_, Message>(
-        "SELECT id, conversation_id, author_id, content, created_at FROM messages
-         WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",
+    let mut members: HashMap<Uuid, Vec<User>> = HashMap::new();
+    for (conv, id, username, display_name) in rows {
+        members.entry(conv).or_default().push(User { id, username, display_name });
+    }
+    let mut last: HashMap<Uuid, Message> = sqlx::query_as::<_, Message>(
+        "SELECT DISTINCT ON (conversation_id) id, conversation_id, author_id, content, created_at FROM messages
+         WHERE conversation_id = ANY($1) ORDER BY conversation_id, created_at DESC, id DESC",
     )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?;
-    let unread = match viewer {
-        Some(v) => sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM messages m
-             JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = $2
-             WHERE m.conversation_id = $1 AND m.author_id <> $2 AND m.created_at > cm.last_read_at",
+    .bind(ids)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|m| (m.conversation_id, m))
+    .collect();
+    let mut unread: HashMap<Uuid, i64> = HashMap::new();
+    if let Some(v) = viewer {
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT cm.conversation_id, count(m.id) FROM conversation_members cm
+             LEFT JOIN messages m ON m.conversation_id = cm.conversation_id
+                  AND m.author_id <> cm.user_id AND m.created_at > cm.last_read_at
+             WHERE cm.user_id = $2 AND cm.conversation_id = ANY($1)
+             GROUP BY cm.conversation_id",
         )
-        .bind(id)
+        .bind(ids)
         .bind(v)
-        .fetch_one(&state.db)
-        .await?,
-        None => 0,
-    };
-    Ok(Conversation { id, name, is_group, members, last_message, unread, is_default: false })
+        .fetch_all(&state.db)
+        .await?;
+        unread.extend(rows);
+    }
+    let mut heads: HashMap<Uuid, (Option<String>, bool)> = heads.into_iter().map(|(id, n, g)| (id, (n, g))).collect();
+    Ok(ids
+        .iter()
+        .filter_map(|id| {
+            let (name, is_group) = heads.remove(id)?;
+            Some(Conversation {
+                id: *id,
+                name,
+                is_group,
+                members: members.remove(id).unwrap_or_default(),
+                last_message: last.remove(id),
+                unread: unread.get(id).copied().unwrap_or(0),
+                is_default: false,
+            })
+        })
+        .collect())
 }
 
 async fn list_conversations(
@@ -511,11 +586,7 @@ async fn list_conversations(
     .bind(uid)
     .fetch_all(&state.db)
     .await?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        out.push(load_conversation(&state, id, Some(uid)).await?);
-    }
-    Ok(Json(out))
+    Ok(Json(load_conversations(&state, &ids, Some(uid)).await?))
 }
 
 async fn check_friends(state: &AppState, uid: Uuid, ids: &[Uuid]) -> AppResult<()> {
@@ -547,8 +618,8 @@ async fn create_conversation(
     if members.is_empty() {
         return Err(AppError::BadRequest("choisis au moins une personne".into()));
     }
-    if members.len() > 50 {
-        return Err(AppError::BadRequest("50 personnes maximum".into()));
+    if members.len() + 1 > MAX_GROUP_MEMBERS {
+        return Err(AppError::BadRequest(format!("{MAX_GROUP_MEMBERS} personnes maximum")));
     }
     check_friends(&state, uid, &members).await?;
 
@@ -591,7 +662,14 @@ async fn create_conversation(
             .await?;
     }
     tx.commit().await?;
-    Ok(Json(broadcast_conv(&state, id).await?))
+    let conv = broadcast_conv(&state, id).await?;
+    // Les membres d'un groupe qui ne se connaissaient pas apprennent qui est en ligne.
+    if is_group {
+        for m in &all {
+            share_presence(&state, *m, &all);
+        }
+    }
+    Ok(Json(conv))
 }
 
 async fn group_guard(state: &AppState, conv: Uuid, uid: Uuid) -> AppResult<()> {
@@ -635,15 +713,38 @@ async fn add_members(
     Json(req): Json<AddMembersReq>,
 ) -> AppResult<Json<Conversation>> {
     group_guard(&state, conv, uid).await?;
-    check_friends(&state, uid, &req.member_ids).await?;
-    for m in req.member_ids.iter().take(50) {
+    let mut ids = req.member_ids;
+    ids.sort();
+    ids.dedup();
+    if ids.len() > MAX_GROUP_MEMBERS {
+        return Err(AppError::BadRequest(format!("{MAX_GROUP_MEMBERS} personnes maximum dans un groupe")));
+    }
+    check_friends(&state, uid, &ids).await?;
+    let mut tx = state.db.begin().await?;
+    // Verrou sur la discussion : deux ajouts simultanés ne dépassent pas la limite.
+    sqlx::query("SELECT id FROM conversations WHERE id = $1 FOR UPDATE").bind(conv).execute(&mut *tx).await?;
+    let current: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM conversation_members WHERE conversation_id = $1")
+        .bind(conv)
+        .fetch_all(&mut *tx)
+        .await?;
+    let new: Vec<Uuid> = ids.into_iter().filter(|m| !current.contains(m)).collect();
+    if current.len() + new.len() > MAX_GROUP_MEMBERS {
+        return Err(AppError::BadRequest(format!("{MAX_GROUP_MEMBERS} personnes maximum dans un groupe")));
+    }
+    for m in &new {
         sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
             .bind(conv)
             .bind(m)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
     }
-    Ok(Json(broadcast_conv(&state, conv).await?))
+    tx.commit().await?;
+    let out = broadcast_conv(&state, conv).await?;
+    let all: Vec<Uuid> = out.members.iter().map(|u| u.id).collect();
+    for m in &new {
+        share_presence(&state, *m, &all);
+    }
+    Ok(Json(out))
 }
 
 async fn leave_conversation(
@@ -657,6 +758,10 @@ async fn leave_conversation(
         .bind(uid)
         .execute(&state.db)
         .await?;
+    // Parti du groupe pendant un appel de ce groupe : sorti de l'appel (et de LiveKit).
+    if !crate::voice::drop_member(&state, conv, uid, crate::voice::End::Left).await {
+        crate::voice::remove_participant(&state, conv, uid);
+    }
     state.send_to_user(uid, &ev(&ServerEvent::ConversationRemoved { conversation_id: conv }));
     if !member_ids(&state, conv).await?.is_empty() {
         broadcast_conv(&state, conv).await?;

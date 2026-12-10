@@ -16,6 +16,8 @@ services:
       DATABASE_URL: postgres://fiscord:${POSTGRES_PASSWORD}@postgres:5432/fiscord
       FISCORD_INVITE_CODE: ${FISCORD_INVITE_CODE}
       LIVEKIT_URL: wss://livekit.mission-poilus.cloud
+      # API LiveKit (sortir quelqu'un d'un appel) appelée en interne, sans passer par Internet.
+      LIVEKIT_HTTP_URL: http://livekit:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
     depends_on: [postgres]
@@ -41,6 +43,11 @@ services:
           node_ip: 186.240.157.68
         keys:
           ${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}
+        # LiveKit prévient Fiscord (réseau Docker interne) quand quelqu'un entre ou sort vraiment d'un appel.
+        webhook:
+          api_key: ${LIVEKIT_API_KEY}
+          urls:
+            - http://server:8080/api/livekit/webhook
         logging:
           level: info
     ports:
