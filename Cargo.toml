@@ -6,3 +6,11 @@ members = ["server", "app/src-tauri"]
 edition = "2021"
 version = "0.1.0"
 license = "MIT"
+
+# Binaires plus petits et plus rapides en version finale.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

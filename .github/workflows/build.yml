@@ -21,9 +21,9 @@ jobs:
         with: { node-version: 22 }
       - run: cargo build -p fiscord-server
       - run: |
-          FISCORD_INVITE_CODE=ci ./target/debug/fiscord-server &
+          FISCORD_INVITE_CODE=ci-invite ./target/debug/fiscord-server &
           sleep 3
-          node scripts/e2e.mjs http://localhost:8080 ci
+          node scripts/e2e.mjs http://localhost:8080 ci-invite
 
   windows-app:
     runs-on: windows-latest
@@ -79,12 +79,29 @@ jobs:
       - name: Générer le projet Android et compiler l'APK
         working-directory: app
         env:
-          NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # Numéro de version qui monte à chaque build : Android accepte alors la mise à jour par-dessus.
+          node -e "const f='src-tauri/tauri.conf.json',c=JSON.parse(require('fs').readFileSync(f));c.version='0.2.${{ github.run_number }}';require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
           npx tauri android init --ci
-          npx tauri android build --apk --debug --target aarch64
-          find src-tauri/gen/android -name "*.apk" -exec cp {} ../fiscord.apk \;
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ]; then
+            # Version « release » signée avec TOUJOURS la même clé (stockée dans les secrets GitHub, jamais dans le dépôt).
+            npx tauri android build --apk --target aarch64
+            UNSIGNED=$(find src-tauri/gen/android -name "*release-unsigned.apk" | head -1)
+            BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/fiscord.p12"
+            "$BT/zipalign" -f -p 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/fiscord.p12" --ks-type PKCS12 --ks-key-alias fiscord \
+              --ks-pass env:KEYSTORE_PW --key-pass env:KEYSTORE_PW --out ../fiscord.apk "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" verify ../fiscord.apk
+            rm -f "$RUNNER_TEMP/fiscord.p12"
+          else
+            echo "::warning::Secrets ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD absents : APK de debug (pas de mise à jour par-dessus possible)."
+            npx tauri android build --apk --debug --target aarch64
+            find src-tauri/gen/android -name "*.apk" -exec cp {} ../fiscord.apk \;
+          fi
           ls -la ../fiscord.apk
       - uses: softprops/action-gh-release@v2
         with:

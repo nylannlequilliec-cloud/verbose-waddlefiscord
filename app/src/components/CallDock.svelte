@@ -34,7 +34,7 @@
   onfocusin={(e) => { if ((e.target as HTMLElement).matches(':focus-visible')) kbd = true }}
   onfocusout={(e) => { if (!el?.contains(e.relatedTarget as Node)) kbd = false }}
   onkeydown={(e) => { if (e.key === 'Escape') closeAll() }}>
-  <div class="cpanel">
+  <div class="cpanel" inert={!open}>
     <button onclick={() => { app.go('dis'); if (app.callConv) app.openConv(app.callConv); closeAll() }} aria-label="Retourner à l'appel {name}" style="all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 6px;border-radius:10px">
       <span class="live"></span>
       <span style="display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:600;color:#e9fff1">{name}</span><span style="font-size:12px;color:#8ef0b4">En appel · clique pour y retourner</span></span>

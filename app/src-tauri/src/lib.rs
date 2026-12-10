@@ -11,6 +11,7 @@ fn app_version() -> &'static str {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![app_version])
         .run(tauri::generate_context!())
         .expect("impossible de lancer Fiscord");

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from './lib/store.svelte'
-  import { KEYS } from './lib/theme'
+  import { KEYS, isLight } from './lib/theme'
   import Header from './components/Header.svelte'
   import CallDock from './components/CallDock.svelte'
   import Login from './components/Login.svelte'
@@ -13,19 +13,22 @@
   let booting = $state(!!app.token)
   let bootErr = $state('')
 
-  $effect(() => {
-    if (!app.token) return
-    app.resume().catch((e) => (bootErr = (e as Error).message)).finally(() => (booting = false))
-  })
+  async function boot() {
+    booting = true; bootErr = ''
+    try { await app.resume() } catch (e) { if (app.token) bootErr = (e as Error).message } finally { booting = false }
+  }
+  if (app.token) boot()
 
+  const light = $derived(isLight(app.look.theme.bg))
   const rootVars = $derived(
     KEYS.map((k) => `--${k}:${app.look.theme[k]}`).join(';') +
-      `;--ease:cubic-bezier(${app.look.bz.join(',')});--spd:${app.prefs.anim ? app.look.spd : 0.001}`,
+      `;--ease:cubic-bezier(${app.look.bz.join(',')});--spd:${app.prefs.anim ? app.look.spd : 0.001}` +
+      `;--danger:${light ? '#b42318' : '#ff8a8a'};--ok:${light ? '#17713f' : '#5fd08a'};--radius:${app.prefs.radius}px`,
   )
 </script>
 
 <div class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
-  style="{rootVars};height:100dvh;min-height:480px;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s">
+  style="{rootVars};height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top)">
   {#if app.me}
     <Header />
     <CallDock />
@@ -40,8 +43,16 @@
     </main>
   {:else if booting}
     <div style="flex:1;display:grid;place-items:center;color:var(--muted)">Connexion…</div>
+  {:else if bootErr && app.token}
+    <div style="flex:1;display:grid;place-items:center;padding:20px">
+      <div class="card flat scr" style="width:min(400px,100%);padding:24px;display:flex;flex-direction:column;gap:12px;text-align:center">
+        <h1 style="margin:0;font:700 22px 'Space Grotesk',sans-serif">Pas de connexion</h1>
+        <p role="alert" style="margin:0;color:var(--muted);font-size:14px">{bootErr}</p>
+        <button class="btn" onclick={boot} style="background:var(--accent);color:var(--on-accent)">Réessayer</button>
+        <button class="btn" onclick={() => { app.forget(); bootErr = '' }} style="background:var(--surface2);color:var(--text)">Changer de compte ou de serveur</button>
+      </div>
+    </div>
   {:else}
-    {#if bootErr}<p role="alert" style="margin:12px auto 0;color:#ff8a8a;font-size:13px">{bootErr}</p>{/if}
     <Login />
   {/if}
 </div>

@@ -14,6 +14,7 @@ pub struct Conn {
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub limiter: Arc<crate::ratelimit::RateLimiter>,
     pub invite_code: Arc<String>,
     /// user id -> open connections
     pub conns: Arc<DashMap<Uuid, Vec<Conn>>>,
@@ -26,6 +27,11 @@ impl AppState {
                 let _ = c.tx.send(payload.to_owned());
             }
         }
+    }
+
+    /// Ferme toutes les connexions temps réel d'un utilisateur (déconnexion partout).
+    pub fn kick_user(&self, user: Uuid) {
+        self.conns.remove(&user);
     }
 
     pub fn send_to_all(&self, payload: &str) {

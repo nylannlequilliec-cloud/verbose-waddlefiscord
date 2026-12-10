@@ -17,7 +17,7 @@ export const THEMES: Record<string, Theme> = Object.fromEntries(Object.entries(R
 
 export const toCode = (t: Theme) => '/* Ton thème Fiscord */\n' + KEYS.map((k) => `--${k}: ${t[k]};`).join('\n')
 
-const COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d.,\s%]+\)|hsla?\([\d.,\s%deg]+\))$/i
+const COLOR = /^(#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|rgba?\([\d.,\s%]+\)|hsla?\([\d.,\s%deg]+\))$/i
 
 /** Lit un thème codé par l'utilisateur. Renvoie le thème et la liste des lignes ignorées. */
 export function parseThemeCode(code: string, base: Theme): { theme: Theme; ignored: string[] } {
@@ -57,3 +57,21 @@ export const PRESETS: [string, string, number[]][] = [
   ['ressort', 'Ressort', [0.5, 1.8, 0.4, 0.8]],
   ['lent', 'Démarrage lent', [0.7, 0, 0.84, 0]],
 ]
+
+/** Luminance relative (WCAG) d'une couleur #rgb/#rrggbb ; null si non lisible. */
+export function luminance(c: string): number | null {
+  const m = c.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})([0-9a-f]{2})?$/i)
+  if (!m) return null
+  const h = m[1].length === 3 ? [...m[1]].map((x) => x + x).join('') : m[1]
+  const [r, g, b] = [0, 2, 4].map((i) => {
+    const v = parseInt(h.slice(i, i + 2), 16) / 255
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+export const isLight = (bg: string) => (luminance(bg) ?? 0) > 0.4
+export function contrast(a: string, b: string): number | null {
+  const la = luminance(a), lb = luminance(b)
+  if (la === null || lb === null) return null
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}

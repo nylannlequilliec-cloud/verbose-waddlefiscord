@@ -5,7 +5,7 @@ use serde_json::json;
 pub enum AppError {
     #[error("{0}")]
     BadRequest(String),
-    #[error("non connecté")]
+    #[error("session expirée")]
     Unauthorized,
     #[error("accès refusé")]
     Forbidden,
@@ -13,6 +13,8 @@ pub enum AppError {
     NotFound,
     #[error("{0}")]
     Conflict(String),
+    #[error("trop d'essais, réessaie dans quelques minutes")]
+    TooMany,
     #[error("erreur interne")]
     Internal(String),
 }
@@ -31,6 +33,7 @@ impl IntoResponse for AppError {
             AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::NotFound => StatusCode::NOT_FOUND,
             AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::TooMany => StatusCode::TOO_MANY_REQUESTS,
             AppError::Internal(detail) => {
                 tracing::error!("internal error: {detail}");
                 StatusCode::INTERNAL_SERVER_ERROR

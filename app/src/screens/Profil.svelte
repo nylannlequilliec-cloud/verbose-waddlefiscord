@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from '../lib/store.svelte'
-  import { THEMES, BANNERS, toCode, parseThemeCode } from '../lib/theme'
+  import { THEMES, BANNERS, toCode, parseThemeCode, contrast } from '../lib/theme'
   import { ini } from '../lib/util'
 
   let dname = $state(app.me?.display_name ?? '')
@@ -15,8 +15,35 @@
     e.preventDefault()
     try { await app.rename(dname); nameMsg = 'Pseudo enregistré' } catch (x) { nameMsg = (x as Error).message }
   }
+  let curPw = $state('')
+  let newPw = $state('')
+  let newPw2 = $state('')
+  let pwMsg = $state('')
+  let pwOk = $state(false)
+  let pwBusy = $state(false)
+  let confirmAll = $state(false)
+
+  async function savePw(e: Event) {
+    e.preventDefault()
+    pwOk = false
+    if (newPw.length < 8) { pwMsg = 'Le nouveau mot de passe doit faire au moins 8 caractères'; return }
+    if (newPw !== newPw2) { pwMsg = 'Les deux mots de passe ne correspondent pas'; return }
+    pwBusy = true
+    try {
+      await app.changePassword(curPw, newPw)
+      pwOk = true; pwMsg = 'Mot de passe changé. Tes autres appareils ont été déconnectés.'
+      curPw = newPw = newPw2 = ''
+    } catch (x) { pwMsg = (x as Error).message } finally { pwBusy = false }
+  }
+
   function applyCode() {
     const { theme, ignored } = parseThemeCode(app.look.code, app.look.theme)
+    const c1 = contrast(theme.text, theme.bg), c2 = contrast(theme.text, theme.surface)
+    if ((c1 !== null && c1 < 3) || (c2 !== null && c2 < 3)) {
+      codeOk = false
+      codeMsg = 'Refusé : le texte serait illisible (contraste trop faible entre text et bg/surface)'
+      return
+    }
     app.look.theme = theme
     app.look.themeName = 'Perso'
     codeOk = !ignored.length
@@ -58,6 +85,23 @@
     </form>
     <label for="fz-bio" style="font-size:13px;font-weight:600;color:var(--muted)">Bio (sur cet appareil pour l'instant)</label>
     <textarea id="fz-bio" bind:value={app.look.bio} maxlength="160" rows="3" style="border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:10px 14px;font:14px Inter,sans-serif;resize:vertical"></textarea>
+    <form class="card flat" onsubmit={savePw} style="padding:14px;display:flex;flex-direction:column;gap:8px">
+      <h2 style="margin:0 0 4px;font-size:15px">Sécurité</h2>
+      <input class="field" type="password" autocomplete="current-password" placeholder="Mot de passe actuel" aria-label="Mot de passe actuel" bind:value={curPw} required>
+      <input class="field" type="password" autocomplete="new-password" placeholder="Nouveau mot de passe (8 caractères min.)" aria-label="Nouveau mot de passe" bind:value={newPw} required minlength="8">
+      <input class="field" type="password" autocomplete="new-password" placeholder="Confirmer le nouveau mot de passe" aria-label="Confirmer le nouveau mot de passe" bind:value={newPw2} required>
+      <button class="btn" type="submit" disabled={pwBusy} style="align-self:flex-start;background:var(--accent);color:var(--on-accent)">{pwBusy ? 'Un instant…' : 'Changer le mot de passe'}</button>
+      {#if pwMsg}<span role="status" style="font-size:13px;color:{pwOk ? 'var(--ok)' : 'var(--danger)'}">{pwMsg}</span>{/if}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+        <button class="btn" type="button" onclick={() => app.logout()} style="background:var(--surface2);color:var(--text)">Se déconnecter</button>
+        {#if confirmAll}
+          <button class="btn" type="button" onclick={() => app.logout(true)} style="background:var(--danger);color:#fff">Oui, tout déconnecter</button>
+          <button class="btn" type="button" onclick={() => (confirmAll = false)} style="background:var(--surface2);color:var(--text)">Annuler</button>
+        {:else}
+          <button class="btn" type="button" onclick={() => (confirmAll = true)} style="background:var(--surface2);color:var(--danger)">Déconnecter tous mes appareils</button>
+        {/if}
+      </div>
+    </form>
   </div>
   <div style="flex:999 1 420px;min-width:0;display:flex;flex-direction:column;gap:18px">
     <div><h2 style="margin:0 0 10px;font-size:15px">Bannière</h2><div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -82,7 +126,7 @@
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn" onclick={applyCode} style="background:var(--accent);color:var(--on-accent)">Appliquer</button>
         <button class="btn" onclick={resetCode} style="background:var(--surface2);color:var(--text)">Réinitialiser</button>
-        {#key codeMsg}<span class="msg" style="font-size:13px;color:{codeOk ? '#5fd08a' : '#ff8a8a'}">{codeMsg}</span>{/key}
+        {#key codeMsg}<span class="msg" style="font-size:13px;color:{codeOk ? 'var(--ok)' : 'var(--danger)'}">{codeMsg}</span>{/key}
       </div>
     </div>
   </div>

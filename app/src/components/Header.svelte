@@ -15,18 +15,25 @@
     return (ql ? all.filter((r) => r.name.toLowerCase().includes(ql)) : all.slice(0, 6)).slice(0, 12)
   })
   const myName = $derived(app.me?.display_name ?? 'Toi')
+    function outside(e: PointerEvent) {
+    const t = e.target as HTMLElement
+    if ((app.search || app.prof) && !t.closest('.drop') && !t.closest('.hright')) { app.search = false; app.prof = false }
+  }
+  function key(e: KeyboardEvent) { if (e.key === 'Escape') { app.search = false; app.prof = false } }
 </script>
+
+<svelte:window onpointerdown={outside} onkeydown={key} />
 
 <header style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--surface);border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
   <nav aria-label="Navigation principale" class="stack" style="perspective:600px">
     <div class="grp hg" class:hide={app.alt} inert={app.alt}>
-      <button class="tab" class:on={app.screen === 'dis'} onclick={() => app.go('dis')} aria-label="Discussion" title="Discussion"><Icon name="chat" size={22} /></button>
-      <button class="tab" class:on={app.screen === 'con'} onclick={() => app.go('con')} aria-label="Contacts et appels" title="Contacts & appels"><Icon name="phone" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'dis'} aria-current={app.screen === 'dis' ? 'page' : undefined} onclick={() => app.go('dis')} aria-label="Discussion{app.totalUnread ? `, ${app.totalUnread} non lus` : ''}" title="Discussion"><Icon name="chat" size={22} />{#if app.totalUnread}<span class="badge">{app.totalUnread > 99 ? '99+' : app.totalUnread}</span>{/if}</button>
+      <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Contacts et appels{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Contacts & appels"><Icon name="phone" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés" title="Communautés"><Icon name="coms" size={22} /></button>
     </div>
     <div class="grp hg" class:hide={!app.alt} inert={!app.alt}>
       <button class="tab" class:on={app.screen === 'pro'} onclick={() => app.go('pro')} aria-label="Profil et thèmes" title="Profil & thèmes"><Icon name="palette" size={22} /></button>
-      <button class="tab" aria-label="Notifications" title="Notifications (bientôt)"><Icon name="bell" size={22} /></button>
+      <button class="tab" onclick={() => { app.prefs.notifs = !app.prefs.notifs }} aria-pressed={app.prefs.notifs} aria-label="Notifications {app.prefs.notifs ? 'activées' : 'coupées'}" title="Notifications {app.prefs.notifs ? 'activées' : 'coupées'} (clic pour changer)" style="opacity:{app.prefs.notifs ? 1 : 0.5}"><Icon name="bell" size={22} /></button>
       <button class="tab" class:on={app.screen === 'set'} onclick={() => app.go('set')} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
     </div>
   </nav>
@@ -38,7 +45,7 @@
     </button>
     <button class="nb" onclick={() => { app.prof = !app.prof; app.search = false }} aria-label="Profil et statut" title="Profil">
       <span class:halo={app.look.deco === 'halo'} style="position:relative;width:34px;height:34px;border-radius:50%">
-        {#if app.look.deco === 'neon'}<span class="neon"></span>{/if}
+        {#if app.look.deco === 'neon' && app.prefs.anim}<span class="neon"></span>{/if}
         <span style="position:relative;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;background:#c9cddb;color:#0d0e12;border:2px solid var(--surface)">{ini(myName)}</span>
         <span style="position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--surface);background:{app.link === 'on' ? ST[app.status][0] : '#6b7080'};transition:background .3s"></span>
       </span>
@@ -46,7 +53,7 @@
   </div>
 </header>
 
-<aside class="drop" class:on={app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
+<aside class="drop" class:on={app.search} inert={!app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
   <label for="fz-q" style="font:700 17px 'Space Grotesk',sans-serif">Rechercher</label>
   <input id="fz-q" bind:value={q} placeholder="Personne, discussion…" autocomplete="off" style="height:44px;border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
   <div style="display:flex;flex-direction:column;gap:4px;overflow:auto">
@@ -61,7 +68,7 @@
   </div>
 </aside>
 
-<div class="drop" class:on={app.prof} style="position:absolute;top:70px;right:14px;width:240px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:4px">
+<div class="drop" class:on={app.prof} inert={!app.prof} style="position:absolute;top:70px;right:14px;width:240px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:4px">
   <p style="margin:0 0 6px;font-size:13px;color:var(--muted)">Ton statut</p>
   {#each Object.entries(ST) as [k, [color, label]] (k)}
     <button class="tab" onclick={() => { app.status = k as 'on'; app.prof = false }} style="justify-content:flex-start;background:{app.status === k ? 'var(--surface2)' : 'transparent'};color:var(--text)">

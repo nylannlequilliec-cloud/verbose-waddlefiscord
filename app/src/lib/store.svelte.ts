@@ -1,17 +1,19 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
-import { Api, ApiError, Gateway, type Conversation, type Message, type ServerEvent, type User } from './api'
+import { Api, ApiError, Gateway, normalizeServer, type Conversation, type Friends, type Message, type ServerEvent, type User } from './api'
 import { THEMES, toCode, type Theme } from './theme'
 import { load, loadRaw, save, PAL } from './util'
+import { ding, notify, askPermission } from './notify'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
 export type Status = 'on' | 'away' | 'dnd'
 
+const reducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
+export const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+
 export const DEFAULT_PREFS = {
-  anim: true, scale: 100, radius: 18, density: 'conf', avatars: true, h24: true, typing: true, enter: true,
-  links: true, emojiBig: true, noise: true, echo: true, ptt: false, micSens: 60, outVol: 80, dockTab: true,
-  joinSound: true, notifs: true, sounds: true, dndNight: false, preview: true, mentionsOnly: false, whoCall: 'amis',
-  readReceipts: true, showStatus: true, activity: false, contrast: false, focusRing: true, bigTargets: false,
-  captions: false, lang: 'fr', startScreen: 'dis', autostart: false, tray: true,
+  anim: !reducedMotion, scale: 100, radius: 18, avatars: true, h24: true, typing: true, enter: !touch,
+  dockTab: true, notifs: true, sounds: true, focusRing: true, bigTargets: touch, startScreen: 'dis',
+  noise: true, echo: true, ptt: false, outVol: 100,
 }
 export type Prefs = typeof DEFAULT_PREFS
 
@@ -23,6 +25,15 @@ export const DEFAULT_LOOK = {
 
 export interface Folder { id: string; name: string; color: string; open: boolean; m: string[] }
 
+/** Insère un message à sa place (ordre : date puis id), sans doublon. */
+function insertSorted(list: Message[], m: Message): boolean {
+  if (list.some((x) => x.id === m.id)) return false
+  let i = list.length
+  while (i > 0 && (list[i - 1].created_at > m.created_at || (list[i - 1].created_at === m.created_at && list[i - 1].id > m.id))) i--
+  list.splice(i, 0, m)
+  return true
+}
+
 class Store {
   // --- session
   server = $state(localStorage.getItem('fiscord.server') || 'https://fiscord.mission-poilus.cloud')
@@ -30,12 +41,16 @@ class Store {
   me = $state<User | null>(null)
   online = $state<Record<string, boolean>>({})
   link = $state<'on' | 'off'>('off')
+  notice = $state('')
 
   // --- données serveur
   users = $state<User[]>([])
+  friends = $state<Friends>({ friends: [], incoming: [], outgoing: [] })
   convs = $state<Conversation[]>([])
   msgs = $state<Record<string, Message[]>>({})
-  typing = $state<Record<string, { user: string; until: number }>>({})
+  typing = $state<Record<string, Record<string, number>>>({})
+  /** Messages arrivés en direct (seuls eux sont animés). */
+  live = new Set<string>()
 
   // --- interface
   screen = $state<Screen>('dis')
@@ -44,37 +59,61 @@ class Store {
   search = $state(false)
   prof = $state(false)
   status = $state<Status>((localStorage.getItem('fiscord.status') as Status) || 'on')
+  drafts = $state<Record<string, string>>({})
+  visible = $state(typeof document === 'undefined' || !document.hidden)
 
-  // --- appel (simulé au jalon 1 : l'audio arrive avec LiveKit au jalon 3)
+  // --- appel (interface seulement : le son arrive avec LiveKit)
   inCall = $state(false)
   callConv = $state<string | null>(null)
   mic = $state(true)
   deaf = $state(false)
 
-  // --- réglages locaux
+  // --- réglages locaux (dossiers et favoris : par compte)
   prefs = $state<Prefs>(load('prefs', DEFAULT_PREFS))
   look = $state(load('look', DEFAULT_LOOK))
-  folders = $state<Folder[]>(loadRaw('folders', []))
-  favs = $state<Record<string, boolean>>(loadRaw('favs', {}))
+  folders = $state<Folder[]>([])
+  favs = $state<Record<string, boolean>>({})
 
   private api = new Api(this.server, this.token)
   private gw: Gateway | null = null
 
   constructor() {
     this.screen = this.prefs.startScreen as Screen
+    this.api.onUnauthorized = () => this.expired()
     $effect.root(() => {
       $effect(() => save('prefs', this.prefs))
       $effect(() => save('look', this.look))
-      $effect(() => save('folders', this.folders))
-      $effect(() => save('favs', this.favs))
+      $effect(() => { if (this.me) save('folders.' + this.me.id, this.folders) })
+      $effect(() => { if (this.me) save('favs.' + this.me.id, this.favs) })
       $effect(() => { localStorage.setItem('fiscord.status', this.status) })
     })
+    if (typeof window !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        this.visible = !document.hidden
+        if (this.visible) { this.gw?.poke(); if (this.screen === 'dis' && this.conv) this.markRead(this.conv) }
+      })
+      window.addEventListener('online', () => this.gw?.poke())
+      window.addEventListener('focus', () => this.gw?.poke())
+      // Bouton retour Android / souris : revient à l'écran précédent au lieu de quitter.
+      history.replaceState({ screen: this.screen }, '')
+      window.addEventListener('popstate', (e) => {
+        if (this.search || this.prof) { this.search = false; this.prof = false; history.pushState({ screen: this.screen }, ''); return }
+        const s = (e.state?.screen as Screen) ?? 'dis'
+        this.screen = s
+      })
+    }
   }
 
   // ---------- helpers
-  user(id: string): User | undefined {
-    return this.users.find((u) => u.id === id) ?? (this.me?.id === id ? this.me : undefined)
-  }
+  /** Toutes les personnes connues : amis + membres des discussions. */
+  people = $derived.by(() => {
+    const m: Record<string, User> = {}
+    for (const c of this.convs) for (const u of c.members) m[u.id] = u
+    for (const u of this.users) m[u.id] = u
+    if (this.me) m[this.me.id] = this.me
+    return m
+  })
+  user(id: string): User | undefined { return this.people[id] }
   convName(c: Conversation | undefined): string {
     if (!c) return ''
     if (c.name) return c.name
@@ -82,57 +121,73 @@ class Store {
     return others.map((m) => m.display_name).join(', ') || 'Moi'
   }
   get current() { return this.convs.find((c) => c.id === this.conv) }
+  totalUnread = $derived(this.convs.reduce((n, c) => n + (c.unread || 0), 0))
 
   // ---------- session
   async auth(mode: 'login' | 'register', server: string, username: string, password: string, invite: string, display?: string) {
-    this.server = server.trim().replace(/\/+$/, '') || 'http://localhost:8080'
+    this.server = normalizeServer(server) || 'https://fiscord.mission-poilus.cloud'
     localStorage.setItem('fiscord.server', this.server)
     this.api = new Api(this.server)
+    this.api.onUnauthorized = () => this.expired()
     const r = mode === 'login'
       ? await this.api.login(username, password)
       : await this.api.register(username, password, invite, display)
     this.token = r.token
     localStorage.setItem('fiscord.token', r.token)
     this.api.token = r.token
-    this.me = r.user
-    await this.start()
+    this.notice = ''
+    await this.start(r.user)
+    askPermission()
   }
 
-  /** Reprend une session enregistrée. Renvoie false si le jeton n'est plus valable. */
-  async resume(): Promise<boolean> {
-    if (!this.token) return false
-    try {
-      this.me = await this.api.me()
-      await this.start()
-      return true
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) this.forget()
-      throw e
-    }
+  /** Reprend une session enregistrée. Lance une erreur si le serveur est injoignable. */
+  async resume() {
+    if (!this.token) return
+    const me = await this.api.me()
+    await this.start(me)
   }
 
-  private async start() {
-    const [users, convs] = await Promise.all([this.api.users(), this.api.conversations()])
-    this.users = users
-    this.convs = convs
-    if (!this.conv || !convs.some((c) => c.id === this.conv)) this.conv = convs[0]?.id ?? null
+  private async start(me: User) {
+    this.me = me
+    this.folders = loadRaw('folders.' + me.id, loadRaw('folders', []))
+    this.favs = loadRaw('favs.' + me.id, loadRaw('favs', {}))
+    await this.reload()
+    if (!this.conv || !this.convs.some((c) => c.id === this.conv)) this.conv = this.convs[0]?.id ?? null
     if (this.conv) await this.openConv(this.conv)
     this.gw?.close()
     this.gw = new Gateway(() => this.api.wsUrl(), (e) => this.onEvent(e), (s) => {
       const was = this.link
       this.link = s
-      // Après une coupure, on recharge pour ne rien rater.
-      if (s === 'on' && was === 'off' && this.me) this.refresh()
+      if (s === 'on' && was === 'off') this.reload(true)
+      // Après plusieurs échecs, on vérifie si la session n'a pas tout simplement expiré.
+      if (s === 'off' && this.gw && this.gw.failures === 3) this.api.me().catch(() => {})
     })
     this.gw.connect()
   }
 
-  private async refresh() {
+  /** Recharge tout depuis le serveur. `afterCut` : on vide les caches pour ne rien rater. */
+  private async reload(afterCut = false) {
     try {
-      this.convs = await this.api.conversations()
-      this.users = await this.api.users()
-      if (this.conv) this.msgs[this.conv] = await this.api.messages(this.conv)
-    } catch { /* on réessaiera */ }
+      const [users, convs, friends] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends()])
+      this.users = users
+      this.convs = convs
+      this.friends = friends
+      if (afterCut) {
+        for (const id of Object.keys(this.msgs)) if (id !== this.conv) delete this.msgs[id]
+        if (this.conv) {
+          const fresh = await this.api.messages(this.conv)
+          const list = this.msgs[this.conv] ?? []
+          for (const m of fresh) insertSorted(list, m)
+          this.msgs[this.conv] = list
+          if (this.screen === 'dis' && this.visible) this.markRead(this.conv)
+        }
+      }
+    } catch { /* on réessaiera à la prochaine reconnexion */ }
+  }
+
+  private expired() {
+    this.forget()
+    this.notice = 'Ta session a expiré. Reconnecte-toi.'
   }
 
   forget() {
@@ -142,26 +197,48 @@ class Store {
     this.me = null
     this.convs = []
     this.msgs = {}
+    this.users = []
+    this.inCall = false
     localStorage.removeItem('fiscord.token')
   }
 
-  async logout() {
-    try { await this.api.logout() } catch { /* tant pis */ }
+  async logout(everywhere = false) {
+    try { await (everywhere ? this.api.logoutAll() : this.api.logout()) } catch { /* tant pis */ }
     this.forget()
   }
 
   async rename(name: string) {
     const u = await this.api.updateMe(name)
     this.me = u
-    this.users = this.users.map((x) => (x.id === u.id ? u : x))
+  }
+  changePassword(cur: string, next: string) { return this.api.changePassword(cur, next) }
+
+  // ---------- amis
+  searchUsers(q: string) { return this.api.search(q) }
+  async requestFriend(username: string) { await this.api.requestFriend(username); await this.loadFriends() }
+  async acceptFriend(id: string) { await this.api.acceptFriend(id); await this.loadFriends() }
+  async removeFriend(id: string) { await this.api.removeFriend(id); await this.loadFriends() }
+  private async loadFriends() {
+    try {
+      const [friends, users] = await Promise.all([this.api.friends(), this.api.users()])
+      this.friends = friends
+      this.users = users
+    } catch { /* rien */ }
   }
 
   // ---------- discussion
   async openConv(id: string) {
     this.conv = id
     if (!this.msgs[id]) {
-      try { this.msgs[id] = await this.api.messages(id) } catch { this.msgs[id] = [] }
+      // En cas d'erreur, on ne met rien en cache : on réessaiera à la prochaine ouverture.
+      try { this.msgs[id] = await this.api.messages(id) } catch { /* réessai plus tard */ }
     }
+    if (this.screen === 'dis') this.markRead(id)
+  }
+
+  markRead(id: string) {
+    const c = this.convs.find((x) => x.id === id)
+    if (c && c.unread) { c.unread = 0; this.api.markRead(id).catch(() => {}) }
   }
 
   async loadOlder(id: string): Promise<boolean> {
@@ -169,14 +246,15 @@ class Store {
     if (!list?.length) return false
     const older = await this.api.messages(id, list[0].created_at)
     if (!older.length) return false
-    this.msgs[id] = [...older, ...list]
+    for (const m of older) insertSorted(list, m)
     return true
   }
 
   async send(text: string) {
     if (!this.conv) return
-    await this.api.send(this.conv, text)
-    // Le message revient aussi par le gateway : on l'ajoute une seule fois (voir addMessage).
+    const m = await this.api.send(this.conv, text)
+    // On l'affiche tout de suite, même si le temps réel est coupé (le doublon est ignoré).
+    this.addMessage(m, true)
   }
 
   sendTyping() {
@@ -186,28 +264,56 @@ class Store {
   async startConversation(userIds: string[], name?: string) {
     const c = await this.api.createConversation(userIds, name)
     this.upsertConv(c)
-    this.screen = 'dis'
+    this.go('dis')
     await this.openConv(c.id)
     return c
+  }
+  async renameConv(id: string, name: string) { this.upsertConv(await this.api.renameConversation(id, name)) }
+  async addMembers(id: string, ids: string[]) { this.upsertConv(await this.api.addMembers(id, ids)) }
+  async leaveConv(id: string) {
+    await this.api.leave(id)
+    this.removeConv(id)
+  }
+
+  private removeConv(id: string) {
+    this.convs = this.convs.filter((c) => c.id !== id)
+    delete this.msgs[id]
+    if (this.conv === id) { this.conv = this.convs[0]?.id ?? null; if (this.conv) this.openConv(this.conv) }
+    if (this.callConv === id) this.inCall = false
   }
 
   private upsertConv(c: Conversation) {
     const i = this.convs.findIndex((x) => x.id === c.id)
-    if (i >= 0) this.convs[i] = c
+    if (i >= 0) this.convs[i] = { ...c, unread: this.convs[i].unread }
     else this.convs = [c, ...this.convs]
   }
 
-  private addMessage(m: Message) {
+  private addMessage(m: Message, mine = false) {
     const list = this.msgs[m.conversation_id]
-    if (list && !list.some((x) => x.id === m.id)) list.push(m)
+    const isNew = list ? insertSorted(list, m) : true
+    if (!isNew) return
+    this.live.add(m.id)
     const i = this.convs.findIndex((c) => c.id === m.conversation_id)
-    if (i >= 0) {
-      const c = { ...this.convs[i], last_message: m }
-      this.convs = [c, ...this.convs.filter((_, j) => j !== i)]
-    } else {
-      this.refresh()
+    if (i < 0) { this.reload(); return }
+    const c = this.convs[i]
+    const fromMe = mine || m.author_id === this.me?.id
+    const watching = this.screen === 'dis' && this.conv === m.conversation_id && this.visible
+    const updated = { ...c, last_message: m, unread: fromMe || watching ? c.unread : (c.unread || 0) + 1 }
+    this.convs = [updated, ...this.convs.filter((_, j) => j !== i)]
+    if (this.typing[m.conversation_id]) delete this.typing[m.conversation_id][m.author_id]
+    if (!fromMe) {
+      if (watching) this.markRead(m.conversation_id)
+      else this.signal(updated, m)
     }
-    delete this.typing[m.conversation_id]
+  }
+
+  private signal(c: Conversation, m: Message) {
+    if (this.status === 'dnd') return
+    if (this.prefs.sounds) ding()
+    if (this.prefs.notifs && !this.visible) {
+      const who = this.user(m.author_id)?.display_name ?? 'Quelqu\'un'
+      notify(c.is_group ? `${who} · ${this.convName(c)}` : who, m.content.slice(0, 140))
+    }
   }
 
   private onEvent(e: ServerEvent) {
@@ -218,11 +324,21 @@ class Store {
         break
       case 'presence':
         this.online = { ...this.online, [e.user_id]: e.online }
-        if (e.online && !this.users.some((u) => u.id === e.user_id)) this.refresh()
         break
       case 'message_created':
         this.addMessage(e.message)
         break
+      case 'conversation_created':
+        this.upsertConv(e.conversation)
+        break
+      case 'conversation_removed':
+        this.removeConv(e.conversation_id)
+        break
+      case 'friends_changed': {
+        const before = this.friends.incoming.length
+        this.loadFriends().then(() => { if (this.friends.incoming.length > before && this.prefs.sounds) ding(0.1) })
+        break
+      }
       case 'user_updated': {
         const u = e.user
         this.users = this.users.map((x) => (x.id === u.id ? u : x))
@@ -230,14 +346,12 @@ class Store {
         this.convs = this.convs.map((c) => ({ ...c, members: c.members.map((m) => (m.id === u.id ? u : m)) }))
         break
       }
-      case 'conversation_created':
-        this.upsertConv(e.conversation)
-        break
       case 'typing': {
-        this.typing[e.conversation_id] = { user: e.user_id, until: Date.now() + 4000 }
+        const t = (this.typing[e.conversation_id] ??= {})
+        t[e.user_id] = Date.now() + 4000
         setTimeout(() => {
-          const t = this.typing[e.conversation_id]
-          if (t && t.until <= Date.now()) delete this.typing[e.conversation_id]
+          const cur = this.typing[e.conversation_id]
+          if (cur && cur[e.user_id] <= Date.now()) delete cur[e.user_id]
         }, 4100)
         break
       }
@@ -246,18 +360,20 @@ class Store {
 
   // ---------- navigation
   go(s: Screen) {
+    if (s !== this.screen) history.pushState({ screen: s }, '')
     this.screen = s
     this.search = false
     this.prof = false
+    if (s === 'dis' && this.conv) this.markRead(this.conv)
   }
 
-  // ---------- appel simulé
+  // ---------- appel (interface)
   joinCall(conv = this.conv) { if (conv) { this.inCall = true; this.callConv = conv } }
   leaveCall() { this.inCall = false }
   toggleMic() { this.mic = !this.mic; if (this.mic) this.deaf = false }
   toggleDeaf() { this.deaf = !this.deaf; this.mic = !this.deaf }
 
-  // ---------- dossiers de contacts (locaux au jalon 1)
+  // ---------- dossiers de contacts (sur cet appareil, par compte)
   moveTo(ids: string[], folder: string | null) {
     this.folders = this.folders.map((f) => ({ ...f, m: f.m.filter((x) => !ids.includes(x)) }))
     if (folder) {

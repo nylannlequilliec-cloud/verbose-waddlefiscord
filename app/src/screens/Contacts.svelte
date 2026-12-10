@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app } from '../lib/store.svelte'
+  import { app, touch } from '../lib/store.svelte'
+  import type { SearchHit } from '../lib/api'
   import Icon from '../components/Icon.svelte'
   import Avatar from '../components/Avatar.svelte'
 
@@ -11,8 +12,33 @@
   let dropOn = $state<string | null>(null)
   let dragId: string | null = null
   let err = $state('')
+  let info = $state('')
 
-  const others = $derived(app.users.filter((u) => u.id !== app.me?.id))
+  // --- ajout d'amis
+  let q = $state('')
+  let hits = $state<SearchHit[]>([])
+  let searching = $state(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function onSearch() {
+    clearTimeout(timer)
+    const v = q.trim()
+    if (v.replace(/^@/, '').length < 2) { hits = []; return }
+    timer = setTimeout(async () => {
+      searching = true
+      try { hits = await app.searchUsers(v) } catch (x) { err = (x as Error).message } finally { searching = false }
+    }, 250)
+  }
+  async function act(fn: () => Promise<unknown>, ok: string) {
+    err = ''; info = ''
+    try { await fn(); info = ok; if (q) onSearch() } catch (x) { err = (x as Error).message }
+  }
+  async function addByName(e: Event) {
+    e.preventDefault()
+    const v = q.trim().replace(/^@/, '')
+    if (v) await act(() => app.requestFriend(v), `Demande envoyée à @${v.toLowerCase()}`)
+  }
+
+  const others = $derived(app.friends.friends)
   const byId = $derived(Object.fromEntries(others.map((u) => [u.id, u])))
   const favSort = (a: string, b: string) => (app.favs[b] ? 1 : 0) - (app.favs[a] ? 1 : 0)
 
@@ -61,34 +87,86 @@
     await chat(ids)
     app.joinCall()
   }
+  let sure = $state(false)
+  $effect(() => { sel; sure = false })
+  async function unfriend() {
+    // Deux clics : « Retirer » puis « Confirmer » (pas de boîte de dialogue, qui marche mal sur Android).
+    if (!sure) { sure = true; return }
+    for (const id of sel) await act(() => app.removeFriend(id), 'Retiré de tes amis')
+    sel = []
+  }
+  const REL: Record<string, string> = { friend: 'Déjà ami', outgoing: 'Demande envoyée' }
 </script>
 
 <section class="scr">
   <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
     <h1 style="margin:0;font:700 26px 'Space Grotesk',sans-serif">Contacts &amp; appels</h1>
-    <p style="margin:0;color:var(--muted);font-size:14px">Coche 1 personne pour une discussion directe, plusieurs pour un groupe</p>
+    <p style="margin:0;color:var(--muted);font-size:14px">Coche 1 ami pour une discussion directe, plusieurs pour un groupe</p>
   </div>
-  <h2 style="margin:0 0 8px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)">Derniers appels</h2>
-  <p style="margin:0 0 16px;font-size:13px;color:var(--muted)">L'historique d'appels arrive avec les vrais appels (jalon 3).</p>
 
-  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
-    <label for="fz-f" class="sr">Filtrer les contacts</label>
-    <input id="fz-f" bind:value={cf} placeholder="Filtrer les contacts…" autocomplete="off" style="height:44px;width:210px;border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
-    <div style="display:flex;gap:8px;overflow-x:auto;flex:1;min-width:200px;padding:3px;-webkit-mask-image:linear-gradient(90deg,#000 90%,transparent);mask-image:linear-gradient(90deg,#000 90%,transparent)">
-      {#each chips as f (f.id ?? 'all')}
-        <button class="pill" class:on={ff === f.id} onclick={() => (ff = f.id)} ondragover={f.id ? over(f.id) : undefined} ondrop={f.id ? drop(f.id) : undefined} style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-          <span style="width:10px;height:10px;border-radius:3px;background:{f.color}"></span>{f.name}<span style="opacity:.7">{f.count}</span>
-        </button>
-      {/each}
-    </div>
-    <form onsubmit={addFolder} style="display:flex;gap:6px">
-      <label for="fz-nf" class="sr">Nom du nouveau dossier</label>
-      <input id="fz-nf" bind:value={nf} placeholder="Nouveau dossier" autocomplete="off" style="height:44px;width:160px;border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
-      <button class="btn" type="submit" style="background:var(--surface2);color:var(--text)">+ Créer</button>
+  <div class="card flat" style="padding:14px;margin-bottom:14px;display:flex;flex-direction:column;gap:10px">
+    <h2 style="margin:0;font-size:16px">Ajouter un ami</h2>
+    <form onsubmit={addByName} style="display:flex;gap:8px;flex-wrap:wrap">
+      <label for="f-q" class="sr">Pseudo de ton ami</label>
+      <input id="f-q" class="field" bind:value={q} oninput={onSearch} placeholder="Son pseudo, ex. @lea" autocomplete="off" autocapitalize="none" spellcheck="false" style="flex:1;min-width:180px">
+      <button class="btn" type="submit" style="background:var(--accent);color:var(--on-accent)">Envoyer la demande</button>
     </form>
+    <p style="margin:0;font-size:12px;color:var(--muted)">Ton pseudo à donner à tes potes : <b style="color:var(--text)">@{app.me?.username}</b></p>
+    {#if searching}<p style="margin:0;font-size:13px;color:var(--muted)">Recherche…</p>{/if}
+    {#each hits as h (h.id)}
+      <div style="display:flex;align-items:center;gap:10px">
+        <Avatar name={h.display_name} seed={h.id} size={36} border={0} />
+        <span style="flex:1;min-width:0;display:flex;flex-direction:column"><b style="font-size:14px">{h.display_name}</b><span style="font-size:12px;color:var(--muted)">@{h.username}</span></span>
+        {#if h.relation === 'none'}<button class="btn" onclick={() => act(() => app.requestFriend(h.username), `Demande envoyée à @${h.username}`)} style="background:var(--surface2);color:var(--text)">Ajouter</button>
+        {:else if h.relation === 'incoming'}<button class="btn" onclick={() => act(() => app.acceptFriend(h.id), `@${h.username} est ton ami`)} style="background:#23854f;color:#fff">Accepter</button>
+        {:else}<span style="font-size:13px;color:var(--muted)">{REL[h.relation]}</span>{/if}
+      </div>
+    {/each}
+    {#if info}<p role="status" class="msg" style="margin:0;font-size:13px;color:var(--ok)">{info}</p>{/if}
+    {#if err}<p role="alert" class="msg" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
+
+    {#if app.friends.incoming.length}
+      <h3 style="margin:6px 0 0;font-size:14px">Demandes reçues <span class="badge" style="position:static;display:inline-grid;margin-left:4px">{app.friends.incoming.length}</span></h3>
+      {#each app.friends.incoming as u (u.id)}
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <Avatar name={u.display_name} seed={u.id} size={36} border={0} />
+          <span style="flex:1;min-width:120px;display:flex;flex-direction:column"><b style="font-size:14px">{u.display_name}</b><span style="font-size:12px;color:var(--muted)">@{u.username} veut être ton ami</span></span>
+          <button class="btn" onclick={() => act(() => app.acceptFriend(u.id), `${u.display_name} est ton ami`)} style="background:#23854f;color:#fff">Accepter</button>
+          <button class="btn" onclick={() => act(() => app.removeFriend(u.id), 'Demande refusée')} style="background:var(--surface2);color:var(--text)">Refuser</button>
+        </div>
+      {/each}
+    {/if}
+    {#if app.friends.outgoing.length}
+      <h3 style="margin:6px 0 0;font-size:14px;color:var(--muted)">Demandes envoyées</h3>
+      {#each app.friends.outgoing as u (u.id)}
+        <div style="display:flex;align-items:center;gap:10px">
+          <Avatar name={u.display_name} seed={u.id} size={30} border={0} />
+          <span style="flex:1;font-size:14px">{u.display_name} <span style="color:var(--muted);font-size:12px">@{u.username} · en attente</span></span>
+          <button class="btn" onclick={() => act(() => app.removeFriend(u.id), 'Demande annulée')} style="background:transparent;color:var(--muted)">Annuler</button>
+        </div>
+      {/each}
+    {/if}
   </div>
-  <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Glisse un contact sur un dossier pour l'y ranger (sur téléphone : coche-le puis « Ranger dans »). Les dossiers sont enregistrés sur cet appareil.</p>
-  {#if err}<p role="alert" style="color:#ff8a8a;font-size:13px">{err}</p>{/if}
+
+  {#if others.length}
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+      <label for="fz-f" class="sr">Filtrer les contacts</label>
+      <input id="fz-f" class="field" bind:value={cf} placeholder="Filtrer mes amis…" autocomplete="off" style="width:210px;background:var(--surface)">
+      <div style="display:flex;gap:8px;overflow-x:auto;flex:1;min-width:200px;padding:3px">
+        {#each chips as f (f.id ?? 'all')}
+          <button class="pill" class:on={ff === f.id} onclick={() => (ff = f.id)} ondragover={f.id ? over(f.id) : undefined} ondrop={f.id ? drop(f.id) : undefined} style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            <span style="width:10px;height:10px;border-radius:3px;background:{f.color}"></span>{f.name}<span style="opacity:.7">{f.count}</span>
+          </button>
+        {/each}
+      </div>
+      <form onsubmit={addFolder} style="display:flex;gap:6px">
+        <label for="fz-nf" class="sr">Nom du nouveau dossier</label>
+        <input id="fz-nf" class="field" bind:value={nf} placeholder="Nouveau dossier" autocomplete="off" style="width:160px;background:var(--surface)">
+        <button class="btn" type="submit" style="background:var(--surface2);color:var(--text)">+ Créer</button>
+      </form>
+    </div>
+    <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">{touch ? 'Coche des amis puis « Ranger dans » pour les mettre dans un dossier.' : 'Glisse un ami sur un dossier (ou sur sa puce) pour l\'y ranger.'} Les dossiers sont enregistrés sur cet appareil.</p>
+  {/if}
 
   <div style="display:flex;flex-direction:column;gap:12px">
     {#each folders as d, i (d.id)}
@@ -98,13 +176,13 @@
             <Icon name="chev" size={18} sw={2.4} cls="fchev" />
             <svg class="fic" width="26" height="26" viewBox="0 0 24 24" fill={d.color} stroke={d.color} stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
             <span style="font-size:16px;font-weight:600">{d.name}</span>
-            <span style="font-size:13px;color:var(--muted)">{d.m.length} contacts · {d.onlineN} en ligne</span>
+            <span style="font-size:13px;color:var(--muted)">{d.m.length} amis · {d.onlineN} en ligne</span>
           </button>
           {#if d.id !== '_' && d.m.length > 1}
             <button class="btn" onclick={() => call(d.m)} style="background:#23854f;color:#ffffff">Appeler le dossier</button>
           {/if}
           {#if d.id !== '_'}
-            <button class="btn" onclick={() => app.removeFolder(d.id)} title="Supprimer le dossier (les contacts reviennent dans « Sans dossier »)" style="background:transparent;color:var(--muted)">Supprimer</button>
+            <button class="btn" onclick={() => app.removeFolder(d.id)} title="Supprimer le dossier (les amis reviennent dans « Sans dossier »)" style="background:transparent;color:var(--muted)">Supprimer</button>
           {/if}
         </div>
         <div class="fbody"><div style="overflow:hidden;min-height:0">
@@ -112,18 +190,18 @@
             {#each d.shown as id, j (id)}
               {@const p = byId[id]}
               {@const s = sel.includes(id)}
-              <div class="card it" class:sel={s} role="listitem" draggable="true" ondragstart={(e) => { dragId = id; e.dataTransfer?.setData('text/plain', id) }} ondragend={() => { dragId = null; dropOn = null }} style="animation-delay:{j * 20}ms;display:flex;align-items:center;height:76px;cursor:grab">
+              <div class="card it" class:sel={s} role="listitem" draggable={!touch} ondragstart={(e) => { dragId = id; e.dataTransfer?.setData('text/plain', id) }} ondragend={() => { dragId = null; dropOn = null }} style="animation-delay:{Math.min(j, 12) * 20}ms;display:flex;align-items:center;height:76px;cursor:{touch ? 'pointer' : 'grab'}">
                 <button onclick={() => (sel = s ? sel.filter((x) => x !== id) : [...sel, id])} aria-pressed={s} aria-label="Sélectionner {p.display_name}" style="all:unset;cursor:pointer;box-sizing:border-box;flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:12px;padding:0 4px 0 14px">
                   <span class="chk" style="width:22px;height:22px;flex-shrink:0;border-radius:7px;border:2px solid var(--field);display:grid;place-items:center;color:var(--on-accent)"><span style="opacity:{s ? 1 : 0};transition:opacity .2s;display:grid"><Icon name="check" size={14} sw={3.2} /></span></span>
                   <Avatar name={p.display_name} seed={p.id} size={44} font={16} border={0} dot={app.online[id] ? '#5fd08a' : '#6b7080'} />
                   <span style="min-width:0;display:flex;flex-direction:column"><span style="font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{p.display_name}</span><span style="font-size:12px;color:var(--muted)">@{p.username} · {app.online[id] ? 'En ligne' : 'Hors ligne'}</span></span>
                 </button>
-                <button class="star" onclick={() => (app.favs = { ...app.favs, [id]: !app.favs[id] })} aria-label="Favori {p.display_name}" style="width:44px;height:44px;margin-right:6px;flex-shrink:0;border:0;background:transparent;cursor:pointer;color:{app.favs[id] ? '#ffc94d' : 'var(--muted)'};display:grid;place-items:center">
+                <button class="star" onclick={() => (app.favs = { ...app.favs, [id]: !app.favs[id] })} aria-label="Favori {p.display_name}" aria-pressed={!!app.favs[id]} style="width:44px;height:44px;margin-right:6px;flex-shrink:0;border:0;background:transparent;cursor:pointer;color:{app.favs[id] ? '#e8a400' : 'var(--muted)'};display:grid;place-items:center">
                   <Icon name="star" size={18} fill={app.favs[id] ? '#ffc94d' : 'none'} />
                 </button>
               </div>
             {:else}
-              <p style="grid-column:1/-1;margin:0;padding:18px;border:1px dashed var(--border);border-radius:12px;text-align:center;font-size:13px;color:var(--muted)">{d.id === '_' && !others.length ? 'Personne d\'autre pour l\'instant : donne le code d\'invitation à tes potes.' : 'Dossier vide : glisse des contacts ici.'}</p>
+              <p style="grid-column:1/-1;margin:0;padding:18px;border:1px dashed var(--border);border-radius:12px;text-align:center;font-size:13px;color:var(--muted)">{d.id === '_' && !others.length ? 'Pas encore d\'amis : ajoute-les avec leur pseudo juste au-dessus.' : 'Dossier vide.'}</p>
             {/each}
           </div>
         </div></div>
@@ -131,16 +209,20 @@
     {/each}
   </div>
 
-  <div class="bar" class:on={sel.length > 0} style="position:fixed;left:16px;right:16px;bottom:18px;display:flex;justify-content:center;pointer-events:none;z-index:5">
-    <div style="pointer-events:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--surface2);border:1px solid var(--border);border-radius:18px;padding:10px 10px 10px 18px;box-shadow:0 18px 40px rgba(0,0,0,.5)">
-      <span style="font-size:14px;font-weight:600">{sel.length} {sel.length > 1 ? 'personnes cochées' : 'personne cochée'}</span>
-      {#if app.folders.length}<span style="font-size:13px;color:var(--muted)">Ranger dans</span>{/if}
-      {#each app.folders as f (f.id)}
-        <button class="pill" onclick={() => { app.moveTo(sel, f.id); sel = [] }} style="display:flex;align-items:center;gap:6px;height:44px"><span style="width:10px;height:10px;border-radius:3px;background:{f.color}"></span>{f.name}</button>
-      {/each}
-      <button class="btn" onclick={() => (sel = [])} style="background:var(--surface);color:var(--text)">Annuler</button>
-      <button class="btn" onclick={() => chat(sel)} style="background:var(--surface);color:var(--text)">{sel.length > 1 ? 'Discussion de groupe' : 'Discuter'}</button>
-      <button class="btn" onclick={() => call(sel)} style="background:var(--accent);color:var(--on-accent)">{sel.length > 1 ? 'Appel de groupe' : 'Appel direct'}</button>
+  <div class="bar" class:on={sel.length > 0} style="position:fixed;left:12px;right:12px;bottom:max(14px,env(safe-area-inset-bottom));display:flex;justify-content:center;pointer-events:none;z-index:5">
+    <div style="pointer-events:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;max-width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:18px;padding:10px 10px 10px 18px;box-shadow:0 18px 40px rgba(0,0,0,.5)">
+      <span style="font-size:14px;font-weight:600">{sel.length} {sel.length > 1 ? 'cochés' : 'coché'}</span>
+      {#if app.folders.length}
+        <select class="field" aria-label="Ranger dans un dossier" style="height:44px;width:auto;background:var(--surface)" onchange={(e) => { const v = e.currentTarget.value; if (v) { app.moveTo(sel, v === '_' ? null : v); sel = [] } e.currentTarget.value = '' }}>
+          <option value="">Ranger dans…</option>
+          {#each app.folders as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+          <option value="_">Sans dossier</option>
+        </select>
+      {/if}
+      <button class="btn" onclick={() => chat(sel)} style="background:var(--surface);color:var(--text)">{sel.length > 1 ? 'Groupe' : 'Discuter'}</button>
+      <button class="btn" onclick={() => call(sel)} style="background:var(--accent);color:var(--on-accent)">Appeler</button>
+      <button class="btn" onclick={unfriend} style="background:{sure ? '#d93d42' : 'transparent'};color:{sure ? '#fff' : 'var(--muted)'}">{sure ? 'Confirmer le retrait' : 'Retirer'}</button>
+      <button class="btn" onclick={() => (sel = [])} aria-label="Annuler la sélection" style="background:transparent;color:var(--muted)">✕</button>
     </div>
   </div>
 </section>

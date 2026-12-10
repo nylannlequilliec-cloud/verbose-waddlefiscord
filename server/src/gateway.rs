@@ -33,7 +33,7 @@ pub async fn ws_handler(
         .bind(uid)
         .fetch_one(&state.db)
         .await?;
-    Ok(ws.on_upgrade(move |socket| run(socket, state, user)))
+    Ok(ws.max_message_size(16 * 1024).max_frame_size(16 * 1024).on_upgrade(move |socket| run(socket, state, user)))
 }
 
 async fn run(socket: WebSocket, state: AppState, user: User) {
@@ -59,7 +59,8 @@ async fn run(socket: WebSocket, state: AppState, user: User) {
         }
     });
 
-    while let Some(Ok(msg)) = stream.next().await {
+    // Le client envoie un ping toutes les 25 s : sans nouvelles pendant 75 s, la connexion est morte.
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(std::time::Duration::from_secs(75), stream.next()).await {
         let WsMsg::Text(text) = msg else {
             if matches!(msg, WsMsg::Close(_)) {
                 break;
@@ -75,7 +76,9 @@ async fn run(socket: WebSocket, state: AppState, user: User) {
                 .fetch_all(&state.db)
                 .await
                 .unwrap_or_default();
-                if !members.contains(&user.id) {
+                if !state.limiter.check(&format!("typing:{}", user.id), 20, std::time::Duration::from_secs(10))
+                    || !members.contains(&user.id)
+                {
                     continue;
                 }
                 let ev = serde_json::to_string(&ServerEvent::Typing { conversation_id, user_id: user.id }).unwrap();

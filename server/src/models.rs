@@ -25,6 +25,8 @@ pub struct Conversation {
     pub is_group: bool,
     pub members: Vec<User>,
     pub last_message: Option<Message>,
+    pub unread: i64,
+    pub is_default: bool,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +47,47 @@ pub struct LoginReq {
 pub struct AuthResp {
     pub token: String,
     pub user: User,
+}
+
+#[derive(Deserialize)]
+pub struct PasswordReq {
+    pub current: String,
+    pub new: String,
+}
+
+#[derive(Deserialize)]
+pub struct FriendReq {
+    pub username: String,
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+}
+
+#[derive(Serialize)]
+pub struct Friends {
+    pub friends: Vec<User>,
+    pub incoming: Vec<User>,
+    pub outgoing: Vec<User>,
+}
+
+#[derive(Serialize)]
+pub struct SearchHit {
+    #[serde(flatten)]
+    pub user: User,
+    /// none | friend | incoming | outgoing
+    pub relation: &'static str,
+}
+
+#[derive(Deserialize)]
+pub struct AddMembersReq {
+    pub member_ids: Vec<Uuid>,
+}
+
+#[derive(Deserialize)]
+pub struct RenameReq {
+    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +122,8 @@ pub enum ServerEvent<'a> {
     Typing { conversation_id: Uuid, user_id: Uuid },
     Presence { user_id: Uuid, online: bool },
     UserUpdated { user: &'a User },
+    FriendsChanged,
+    ConversationRemoved { conversation_id: Uuid },
 }
 
 /// Events clients send over the gateway.

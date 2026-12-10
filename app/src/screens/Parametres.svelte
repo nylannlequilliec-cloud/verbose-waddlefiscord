@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app, type Prefs } from '../lib/store.svelte'
   import { PRESETS } from '../lib/theme'
+  import { askPermission } from '../lib/notify'
 
   type Item = { k: keyof Prefs; label: string; hint: string; type: 't' | 's' | 'r'; min?: number; max?: number; step?: number; unit?: string; opts?: [string, string][] }
   // « soon » : réglage enregistré mais pas encore branché (arrive avec la fonction concernée).
@@ -16,17 +17,16 @@
       { k: 'h24', label: 'Heure sur 24 h', hint: '21:04 au lieu de 9:04 PM', type: 't' },
       { k: 'enter', label: 'Envoyer avec Entrée', hint: 'Maj + Entrée pour un retour à la ligne', type: 't' },
     ] },
-    { title: 'Appels', desc: "Contrôles d'appel. Micro et son arrivent avec les vrais appels.", items: [
+    { title: 'Appels', desc: "Enregistrés dès maintenant, appliqués quand les vrais appels arrivent.", soon: true, items: [
       { k: 'dockTab', label: "Languette d'appel", hint: 'Contrôles sous la barre du haut quand tu es ailleurs', type: 't' },
       { k: 'noise', label: 'Suppression du bruit', hint: 'Filtre clavier, ventilo, rue', type: 't' },
       { k: 'echo', label: "Annulation d'écho", hint: 'Utile sans casque', type: 't' },
       { k: 'ptt', label: 'Appuyer pour parler', hint: 'Micro actif seulement en maintenant une touche', type: 't' },
       { k: 'outVol', label: 'Volume de sortie', hint: 'Volume de tous les participants', type: 'r', min: 0, max: 200, step: 5, unit: '%' },
     ] },
-    { title: 'Notifications', desc: 'Arrivent dans une prochaine étape.', soon: true, items: [
-      { k: 'notifs', label: 'Notifications', hint: "Sur l'ordinateur et le téléphone", type: 't' },
-      { k: 'sounds', label: 'Sons', hint: 'Son à chaque nouveau message', type: 't' },
-      { k: 'dndNight', label: 'Ne pas déranger la nuit', hint: 'De 23 h à 8 h', type: 't' },
+    { title: 'Notifications', desc: 'Quand un message arrive et que tu regardes ailleurs.', items: [
+      { k: 'notifs', label: 'Notifications', hint: "Sur l'ordinateur et le téléphone (statut « Ne pas déranger » = silence)", type: 't' },
+      { k: 'sounds', label: 'Sons', hint: 'Petit son à chaque nouveau message', type: 't' },
     ] },
     { title: 'Accessibilité', desc: "Confort de lecture et d'utilisation.", items: [
       { k: 'focusRing', label: 'Contour de focus', hint: 'Navigation au clavier', type: 't' },
@@ -40,7 +40,10 @@
   const bz = $derived(app.look.bz)
   const easeStr = $derived(`cubic-bezier(${bz.join(',')})`)
   function setBz(i: number, v: number) { const b = bz.slice(); b[i] = Math.round(v * 100) / 100; app.look.bz = b; app.look.preset = 'perso' }
-  function setP(k: keyof Prefs, v: unknown) { (app.prefs as Record<string, unknown>)[k] = v; if (k === 'radius') app.look.theme = { ...app.look.theme, radius: v + 'px' } }
+  function setP(k: keyof Prefs, v: unknown) {
+    (app.prefs as Record<string, unknown>)[k] = v
+    if (k === 'notifs' && v) askPermission()
+  }
 </script>
 
 <section class="scr" style="display:flex;flex-direction:column;gap:16px">

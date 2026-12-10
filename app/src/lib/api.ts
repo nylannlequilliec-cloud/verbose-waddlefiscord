@@ -1,48 +1,89 @@
 // Client du serveur Fiscord : REST pour les actions, WebSocket (« gateway ») pour le temps réel.
 export interface User { id: string; username: string; display_name: string }
 export interface Message { id: string; conversation_id: string; author_id: string; content: string; created_at: string }
-export interface Conversation { id: string; name: string | null; is_group: boolean; members: User[]; last_message: Message | null }
+export interface Conversation {
+  id: string; name: string | null; is_group: boolean; is_default: boolean
+  members: User[]; last_message: Message | null; unread: number
+}
+export interface Friends { friends: User[]; incoming: User[]; outgoing: User[] }
+export type Relation = 'none' | 'friend' | 'incoming' | 'outgoing'
+export interface SearchHit extends User { relation: Relation }
 
 export type ServerEvent =
   | { type: 'hello'; user: User; online: string[] }
   | { type: 'message_created'; message: Message }
   | { type: 'conversation_created'; conversation: Conversation }
+  | { type: 'conversation_removed'; conversation_id: string }
   | { type: 'typing'; conversation_id: string; user_id: string }
   | { type: 'presence'; user_id: string; online: boolean }
   | { type: 'user_updated'; user: User }
+  | { type: 'friends_changed' }
   | { type: 'pong' }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
+const STATUS_FR: Record<number, string> = {
+  400: 'Requête refusée',
+  401: 'Ta session a expiré, reconnecte-toi.',
+  403: 'Accès refusé',
+  404: 'Introuvable',
+  409: 'Conflit',
+  413: 'Trop gros',
+  429: 'Trop d\'essais, réessaie dans quelques minutes.',
+  500: 'Le serveur a eu un problème. Réessaie.',
+  502: 'Le serveur ne répond pas (il redémarre peut-être). Réessaie dans un instant.',
+  503: 'Le serveur est indisponible pour le moment.',
+  504: 'Le serveur met trop de temps à répondre.',
+}
+
+/** Ajoute https:// si l'adresse n'a pas de protocole, et retire les / de fin. */
+export function normalizeServer(s: string) {
+  let v = s.trim().replace(/\/+$/, '')
+  if (v && !/^https?:\/\//i.test(v)) v = (/^(localhost|127\.|192\.168\.|10\.)/.test(v) ? 'http://' : 'https://') + v
+  return v
+}
+
 export class Api {
+  onUnauthorized: (() => void) | null = null
+
   constructor(public base: string, public token: string | null = null) {
-    this.base = base.replace(/\/+$/, '')
+    this.base = normalizeServer(base)
   }
 
   async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15000)
     let res: Response
     try {
       res = await fetch(this.base + path, {
         method,
+        signal: ctrl.signal,
         headers: {
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           ...(this.token ? { Authorization: 'Bearer ' + this.token } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
-    } catch {
-      throw new ApiError(0, 'Serveur injoignable. Vérifie l\'adresse et qu\'il tourne.')
+    } catch (e) {
+      const aborted = (e as Error).name === 'AbortError'
+      throw new ApiError(0, aborted ? 'Le serveur met trop de temps à répondre.' : 'Pas de connexion au serveur. Vérifie ton réseau.')
+    } finally {
+      clearTimeout(timer)
     }
+    let data: unknown = null
+    const text = await res.text().catch(() => '')
+    try { data = text ? JSON.parse(text) : null } catch { /* pas du JSON (page d'erreur du proxy) */ }
     if (!res.ok) {
-      let msg = res.statusText
-      try { msg = (await res.json()).error ?? msg } catch { /* pas de JSON */ }
-      if (res.status === 401) msg = msg === 'non connecté' ? 'Pseudo ou mot de passe incorrect' : msg
-      if (res.status === 403 && path === '/api/register') msg = 'Code d\'invitation invalide'
+      const serverMsg = (data as { error?: string } | null)?.error
+      if (res.status === 401 && this.token && path !== '/api/login') this.onUnauthorized?.()
+      if (res.status === 403 && path === '/api/register') throw new ApiError(403, 'Code d\'invitation invalide')
+      const msg = res.status === 401 ? STATUS_FR[401] : serverMsg ? cap(serverMsg) : STATUS_FR[res.status] ?? `Erreur ${res.status}`
       throw new ApiError(res.status, msg)
     }
-    return res.json() as Promise<T>
+    if (data === null && text) throw new ApiError(res.status, 'Réponse inattendue du serveur. L\'adresse est-elle la bonne ?')
+    return data as T
   }
 
   register(username: string, password: string, invite: string, display_name?: string) {
@@ -52,13 +93,24 @@ export class Api {
     return this.req<{ token: string; user: User }>('POST', '/api/login', { username, password })
   }
   logout() { return this.req('POST', '/api/logout') }
+  logoutAll() { return this.req('POST', '/api/logout-all') }
   me() { return this.req<User>('GET', '/api/me') }
   updateMe(display_name: string) { return this.req<User>('PATCH', '/api/me', { display_name }) }
+  changePassword(current: string, next: string) { return this.req('POST', '/api/me/password', { current, new: next }) }
   users() { return this.req<User[]>('GET', '/api/users') }
+  search(q: string) { return this.req<SearchHit[]>('GET', '/api/users/search?q=' + encodeURIComponent(q)) }
+  friends() { return this.req<Friends>('GET', '/api/friends') }
+  requestFriend(username: string) { return this.req('POST', '/api/friends', { username }) }
+  acceptFriend(id: string) { return this.req('POST', `/api/friends/${id}/accept`) }
+  removeFriend(id: string) { return this.req('DELETE', `/api/friends/${id}`) }
   conversations() { return this.req<Conversation[]>('GET', '/api/conversations') }
   createConversation(member_ids: string[], name?: string) {
     return this.req<Conversation>('POST', '/api/conversations', { member_ids, name })
   }
+  renameConversation(id: string, name: string) { return this.req<Conversation>('PATCH', `/api/conversations/${id}`, { name }) }
+  addMembers(id: string, member_ids: string[]) { return this.req<Conversation>('POST', `/api/conversations/${id}/members`, { member_ids }) }
+  leave(id: string) { return this.req('DELETE', `/api/conversations/${id}/members/me`) }
+  markRead(id: string) { return this.req('POST', `/api/conversations/${id}/read`) }
   messages(conv: string, before?: string) {
     const q = before ? '?before=' + encodeURIComponent(before) : ''
     return this.req<Message[]>('GET', `/api/conversations/${conv}/messages${q}`)
@@ -72,30 +124,61 @@ export class Api {
   }
 }
 
-/** Gateway avec reconnexion automatique (backoff 1 s → 15 s) et ping toutes les 25 s. */
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/**
+ * Gateway avec reconnexion automatique (1 s → 15 s), ping toutes les 25 s, et détection des
+ * connexions « zombies » : sans aucune nouvelle du serveur pendant 60 s, on coupe et on se reconnecte.
+ */
 export class Gateway {
   private ws: WebSocket | null = null
   private retry = 1000
   private closed = false
   private ping: ReturnType<typeof setInterval> | undefined
+  private lastSeen = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  failures = 0
 
   constructor(private url: () => string, private onEvent: (e: ServerEvent) => void, private onState: (s: 'on' | 'off') => void) {}
 
   connect() {
     this.closed = false
+    clearTimeout(this.reconnectTimer)
+    this.ws?.close()
     const ws = new WebSocket(this.url())
     this.ws = ws
     ws.onopen = () => {
       this.retry = 1000
+      this.failures = 0
+      this.lastSeen = Date.now()
       this.onState('on')
       clearInterval(this.ping)
-      this.ping = setInterval(() => this.send({ type: 'ping' }), 25000)
+      this.ping = setInterval(() => {
+        if (Date.now() - this.lastSeen > 60000) { ws.close(); return }
+        this.send({ type: 'ping' })
+      }, 25000)
     }
-    ws.onmessage = (m) => { try { this.onEvent(JSON.parse(m.data)) } catch { /* ignore */ } }
+    ws.onmessage = (m) => {
+      this.lastSeen = Date.now()
+      try { this.onEvent(JSON.parse(m.data)) } catch { /* ignore */ }
+    }
     ws.onclose = () => {
+      if (this.ws !== ws) return
       clearInterval(this.ping)
       this.onState('off')
-      if (!this.closed) setTimeout(() => this.connect(), (this.retry = Math.min(this.retry * 2, 15000)))
+      this.failures++
+      if (!this.closed) this.reconnectTimer = setTimeout(() => this.connect(), (this.retry = Math.min(this.retry * 2, 15000)))
+    }
+  }
+
+  /** Appelé au retour de veille / retour du réseau : vérifie tout de suite la connexion. */
+  poke() {
+    if (this.closed) return
+    if (!this.ws || this.ws.readyState > WebSocket.OPEN) { this.connect(); return }
+    if (this.ws.readyState === WebSocket.OPEN) {
+      const before = this.lastSeen
+      this.send({ type: 'ping' })
+      setTimeout(() => { if (this.lastSeen === before && this.ws?.readyState === WebSocket.OPEN) this.connect() }, 5000)
     }
   }
 
@@ -106,6 +189,9 @@ export class Gateway {
   close() {
     this.closed = true
     clearInterval(this.ping)
-    this.ws?.close()
+    clearTimeout(this.reconnectTimer)
+    const ws = this.ws
+    this.ws = null
+    ws?.close()
   }
 }

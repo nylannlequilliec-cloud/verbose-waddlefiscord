@@ -1,6 +1,5 @@
 <script lang="ts">
   // Jalon 1 : écran visuel avec des communautés d'exemple. Les vraies communautés arrivent au jalon 7.
-  import { app } from '../lib/store.svelte'
   import Icon from '../components/Icon.svelte'
   import { ini, col } from '../lib/util'
 
@@ -19,7 +18,7 @@
 <section class="scr">
   <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
     <h1 style="margin:0;font:700 26px 'Space Grotesk',sans-serif">Communautés</h1>
-    <span style="font-size:13px;color:var(--muted)">Exemples : les vraies communautés arrivent dans une prochaine étape</span>
+    <span style="font-size:13px;font-weight:600;padding:6px 10px;border-radius:9px;background:var(--surface2);color:var(--text)">Aperçu : ces communautés sont des exemples</span>
   </div>
   <div class="g-com">
     {#each COMS as [name, desc, online, members, chans], i (name)}
@@ -41,7 +40,7 @@
               <span style="display:flex;padding-left:8px">
                 {#each NAMES.slice(i, i + 5) as n (n)}<span style="width:32px;height:32px;margin-left:-8px;border-radius:50%;border:2px solid var(--surface);display:grid;place-items:center;font-size:12px;font-weight:700;background:{col(n)};color:#0d0e12">{ini(n)}</span>{/each}
               </span>
-              <button class="btn" onclick={() => app.go('dis')} style="background:var(--accent);color:var(--on-accent)">Entrer</button>
+              <button class="btn" disabled title="Les communautés arrivent bientôt" style="background:var(--surface2);color:var(--muted);cursor:not-allowed">Bientôt</button>
             </div>
           </div>
         </div></div>
