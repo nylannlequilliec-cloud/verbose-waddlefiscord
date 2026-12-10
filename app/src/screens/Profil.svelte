@@ -67,7 +67,6 @@
           {#if app.look.deco === 'orbit'}<span class="orbit"></span>{/if}
           <span style="position:relative;width:88px;height:88px;border-radius:50%;display:grid;place-items:center;font:700 32px 'Space Grotesk',sans-serif;background:#c9cddb;color:#0d0e12;border:5px solid var(--surface)">{ini(dname || 'Toi')}</span>
         </span>
-        <span style="margin-bottom:6px;font-size:12px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--accent);color:var(--on-accent)">FISCORD+</span>
       </div>
       <div style="position:relative;padding:10px 18px 0;display:flex;flex-direction:column;gap:4px">
         <h1 style="margin:0;font:700 24px 'Space Grotesk',sans-serif">{dname}</h1>
@@ -84,7 +83,7 @@
       {#if nameMsg}<span class="msg" style="font-size:13px;color:var(--muted)">{nameMsg}</span>{/if}
     </form>
     <label for="fz-bio" style="font-size:13px;font-weight:600;color:var(--muted)">Bio (sur cet appareil pour l'instant)</label>
-    <textarea id="fz-bio" bind:value={app.look.bio} maxlength="160" rows="3" style="border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:10px 14px;font:14px Inter,sans-serif;resize:vertical"></textarea>
+    <textarea id="fz-bio" bind:value={app.look.bio} maxlength="160" rows="3" placeholder="Quelques mots sur toi" style="border-radius:12px;border:1px solid var(--field);background:var(--surface);color:var(--text);padding:10px 14px;font:14px Inter,sans-serif;resize:vertical"></textarea>
     <form class="card flat" onsubmit={savePw} style="padding:14px;display:flex;flex-direction:column;gap:8px">
       <h2 style="margin:0 0 4px;font-size:15px">Sécurité</h2>
       <input class="field" type="password" autocomplete="current-password" placeholder="Mot de passe actuel" aria-label="Mot de passe actuel" bind:value={curPw} required>
@@ -104,7 +103,7 @@
     </form>
   </div>
   <div style="flex:999 1 420px;min-width:0;display:flex;flex-direction:column;gap:18px">
-    <div><h2 style="margin:0 0 10px;font-size:15px">Bannière</h2><div style="display:flex;gap:10px;flex-wrap:wrap">
+    <div><p style="margin:0 0 12px;font-size:12px;color:var(--muted)">Bannière, décoration, effet et thème sont visibles seulement par toi pour l'instant.</p><h2 style="margin:0 0 10px;font-size:15px">Bannière</h2><div style="display:flex;gap:10px;flex-wrap:wrap">
       {#each BANNERS as [name, css], i (name)}<button class="card" class:sel={app.look.banner === i} onclick={() => (app.look.banner = i)} aria-label="Bannière {name}" style="width:96px;height:52px;cursor:pointer;background:{css};padding:0"></button>{/each}
     </div></div>
     <div><h2 style="margin:0 0 10px;font-size:15px">Décoration d'avatar</h2><div style="display:flex;gap:8px;flex-wrap:wrap">

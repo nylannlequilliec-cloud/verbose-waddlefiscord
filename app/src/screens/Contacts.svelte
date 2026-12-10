@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from '../lib/notify'
   import { app, touch } from '../lib/store.svelte'
   import type { SearchHit } from '../lib/api'
   import Icon from '../components/Icon.svelte'
@@ -85,10 +86,6 @@
     err = ''
     try { await app.startConversation(ids); sel = [] } catch (x) { err = (x as Error).message }
   }
-  async function call(ids: string[]) {
-    await chat(ids)
-    app.joinCall()
-  }
   let sure = $state(false)
   $effect(() => { sel; sure = false })
   async function unfriend() {
@@ -113,7 +110,8 @@
       <input id="f-q" class="field" bind:value={q} oninput={onSearch} placeholder="Son pseudo, ex. @lea" autocomplete="off" autocapitalize="none" spellcheck="false" style="flex:1;min-width:180px">
       <button class="btn" type="submit" style="background:var(--accent);color:var(--on-accent)">Envoyer la demande</button>
     </form>
-    <p style="margin:0;font-size:12px;color:var(--muted)">Ton pseudo à donner à tes potes : <b style="color:var(--text)">@{app.me?.username}</b></p>
+    <p style="margin:0;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap">Ton pseudo à donner à tes potes : <b style="color:var(--text)">@{app.me?.username}</b>
+      <button class="btn" onclick={async () => { if (await copyText('@' + (app.me?.username ?? ''))) app.toast('Pseudo copié') }} style="height:30px;padding:0 10px;font-size:12px;background:var(--surface2);color:var(--text)">Copier</button></p>
     {#if searching}<p style="margin:0;font-size:13px;color:var(--muted)">Recherche…</p>{/if}
     {#each hits as h (h.id)}
       <div style="display:flex;align-items:center;gap:10px">
@@ -180,9 +178,6 @@
             <span style="font-size:16px;font-weight:600">{d.name}</span>
             <span style="font-size:13px;color:var(--muted)">{d.m.length} amis · {d.onlineN} en ligne</span>
           </button>
-          {#if d.id !== '_' && d.m.length > 1}
-            <button class="btn" onclick={() => call(d.m)} style="background:#23854f;color:#ffffff">Appeler le dossier</button>
-          {/if}
           {#if d.id !== '_'}
             <button class="btn" onclick={() => app.removeFolder(d.id)} title="Supprimer le dossier (les amis reviennent dans « Sans dossier »)" style="background:transparent;color:var(--muted)">Supprimer</button>
           {/if}
@@ -222,7 +217,6 @@
         </select>
       {/if}
       <button class="btn" onclick={() => chat(sel)} style="background:var(--surface);color:var(--text)">{sel.length > 1 ? 'Groupe' : 'Discuter'}</button>
-      <button class="btn" onclick={() => call(sel)} style="background:var(--accent);color:var(--on-accent)">Appeler</button>
       <button class="btn" onclick={unfriend} style="background:{sure ? '#d93d42' : 'transparent'};color:{sure ? '#fff' : 'var(--muted)'}">{sure ? 'Confirmer le retrait' : 'Retirer'}</button>
       <button class="btn" onclick={() => (sel = [])} aria-label="Annuler la sélection" style="background:transparent;color:var(--muted)">✕</button>
     </div>

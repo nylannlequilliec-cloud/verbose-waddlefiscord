@@ -28,11 +28,11 @@
 </script>
 
 <div class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
-  style="{rootVars};height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top)">
+  style="{rootVars};height:var(--vh,100dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)">
   {#if app.me}
     <Header />
     <CallDock />
-    <main class="main" style="flex:1;min-height:0;overflow:auto;padding:16px 16px 100px;position:relative;zoom:{app.prefs.scale / 100}">
+    <main class="main" class:fill={app.screen === 'dis' || (app.screen === 'com' && app.guilds.length > 0)} style="flex:1;min-height:0;overflow:auto;padding:16px 16px 100px;position:relative;zoom:{app.prefs.scale / 100}">
       {#key app.screen}
         {#if app.screen === 'dis'}<Discussion />
         {:else if app.screen === 'con'}<Contacts />
@@ -41,6 +41,7 @@
         {:else}<Parametres />{/if}
       {/key}
     </main>
+    {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
     <div style="flex:1;display:grid;place-items:center;color:var(--muted)">Connexion…</div>
   {:else if bootErr && app.token}

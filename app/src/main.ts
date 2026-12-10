@@ -12,3 +12,15 @@ import App from './App.svelte'
 const app = mount(App, { target: document.getElementById('app')! })
 
 export default app
+
+// Hauteur réellement visible (clavier ouvert compris) : l'interface se cale dessus au lieu de passer dessous.
+const vv = window.visualViewport
+if (vv) {
+  const fit = () => {
+    document.documentElement.style.setProperty('--vh', Math.round(vv.height) + 'px')
+    if (window.scrollY) window.scrollTo(0, 0)
+  }
+  vv.addEventListener('resize', fit)
+  vv.addEventListener('scroll', fit)
+  fit()
+}

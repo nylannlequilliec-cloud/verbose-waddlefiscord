@@ -86,6 +86,14 @@ jobs:
           # Numéro de version qui monte à chaque build : Android accepte alors la mise à jour par-dessus.
           node -e "const f='src-tauri/tauri.conf.json',c=JSON.parse(require('fs').readFileSync(f));c.version='0.2.${{ github.run_number }}';require('fs').writeFileSync(f,JSON.stringify(c,null,2))"
           npx tauri android init --ci
+          # Écran adapté au téléphone : notre MainActivity gère barres système + clavier (voir android-overrides/).
+          MA=$(find src-tauri/gen/android -name MainActivity.kt | head -1)
+          { head -1 "$MA"; cat src-tauri/android-overrides/MainActivity.kt.body; } > "$MA.new" && mv "$MA.new" "$MA"
+          cat "$MA"
+          # Le clavier redimensionne la fenêtre au lieu de la recouvrir.
+          MF=src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          grep -q windowSoftInputMode "$MF" || sed -i 's/<activity\b/<activity android:windowSoftInputMode="adjustResize"/' "$MF"
+          grep -n windowSoftInputMode src-tauri/gen/android/app/src/main/AndroidManifest.xml || true
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ]; then
             # Version « release » signée avec TOUJOURS la même clé (stockée dans les secrets GitHub, jamais dans le dépôt).
             npx tauri android build --apk --target aarch64

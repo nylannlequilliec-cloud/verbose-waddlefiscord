@@ -26,6 +26,7 @@ pub struct Conversation {
     pub members: Vec<User>,
     pub last_message: Option<Message>,
     pub unread: i64,
+    /// Toujours false (ancien groupe « Général » automatique), gardé pour les clients existants.
     pub is_default: bool,
 }
 
@@ -124,6 +125,10 @@ pub enum ServerEvent<'a> {
     UserUpdated { user: &'a User },
     FriendsChanged,
     ConversationRemoved { conversation_id: Uuid },
+    /// Un serveur a changé (salons, nom, membres, rôles…) : le client refait GET /api/guilds.
+    GuildsChanged { guild_id: Uuid },
+    /// Je ne fais plus partie de ce serveur (parti, expulsé, banni, ou serveur supprimé).
+    GuildRemoved { guild_id: Uuid },
 }
 
 /// Events clients send over the gateway.

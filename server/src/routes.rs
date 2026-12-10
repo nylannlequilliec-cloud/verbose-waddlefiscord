@@ -38,9 +38,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/conversations/{id}/members/me", delete(leave_conversation))
         .route("/api/conversations/{id}/read", post(mark_read))
         .route("/api/conversations/{id}/messages", get(list_messages).post(send_message))
+        .merge(crate::guilds::router())
 }
 
-fn ev(e: &ServerEvent) -> String {
+pub fn ev(e: &ServerEvent) -> String {
     serde_json::to_string(e).unwrap_or_default()
 }
 
@@ -107,7 +108,7 @@ async fn register(
     let id = Uuid::new_v4();
     let hash = hash_password(&req.password)?;
 
-    // Tout ou rien : compte + entrée dans « Général » + session.
+    // Tout ou rien : compte + session.
     let mut tx = state.db.begin().await?;
     let res = sqlx::query("INSERT INTO users (id, username, display_name, password_hash) VALUES ($1, $2, $3, $4)")
         .bind(id)
@@ -122,25 +123,6 @@ async fn register(
         }
     }
     res?;
-    let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM conversations WHERE is_default LIMIT 1")
-        .fetch_optional(&mut *tx)
-        .await?;
-    let conv = match existing {
-        Some(c) => c,
-        None => {
-            let c = Uuid::new_v4();
-            sqlx::query("INSERT INTO conversations (id, name, is_group, is_default) VALUES ($1, 'Général', true, true)")
-                .bind(c)
-                .execute(&mut *tx)
-                .await?;
-            c
-        }
-    };
-    sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2)")
-        .bind(conv)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
     let token = new_token();
     sqlx::query("INSERT INTO sessions (token, user_id) VALUES ($1, $2)")
         .bind(token_hash(&token))
@@ -299,9 +281,24 @@ async fn list_friends(State(state): State<AppState>, AuthUser(uid): AuthUser) ->
     Ok(Json(friends_of(&state, uid).await?))
 }
 
-/// Contacts = moi + mes amis acceptés.
+/// Utilisateurs visibles = moi + mes amis acceptés + les membres de mes serveurs
+/// (pour afficher les auteurs des messages des salons).
 async fn list_users(State(state): State<AppState>, AuthUser(uid): AuthUser) -> AppResult<Json<Vec<User>>> {
     let mut f = friends_of(&state, uid).await?.friends;
+    let co = sqlx::query_as::<_, User>(
+        "SELECT DISTINCT u.id, u.username, u.display_name FROM users u
+         JOIN guild_members a ON a.user_id = u.id
+         JOIN guild_members b ON b.guild_id = a.guild_id AND b.user_id = $1
+         WHERE u.id <> $1",
+    )
+    .bind(uid)
+    .fetch_all(&state.db)
+    .await?;
+    for u in co {
+        if !f.iter().any(|x| x.id == u.id) {
+            f.push(u);
+        }
+    }
     f.push(get_user(&state, uid).await?);
     Ok(Json(f))
 }
@@ -454,7 +451,7 @@ async fn is_member(state: &AppState, conv: Uuid, user: Uuid) -> AppResult<bool> 
     .await?)
 }
 
-async fn member_ids(state: &AppState, conv: Uuid) -> AppResult<Vec<Uuid>> {
+pub async fn member_ids(state: &AppState, conv: Uuid) -> AppResult<Vec<Uuid>> {
     Ok(sqlx::query_scalar("SELECT user_id FROM conversation_members WHERE conversation_id = $1")
         .bind(conv)
         .fetch_all(&state.db)
@@ -463,8 +460,8 @@ async fn member_ids(state: &AppState, conv: Uuid) -> AppResult<Vec<Uuid>> {
 
 /// `viewer` sert à compter ses messages non lus.
 pub async fn load_conversation(state: &AppState, id: Uuid, viewer: Option<Uuid>) -> AppResult<Conversation> {
-    let (name, is_group, is_default): (Option<String>, bool, bool) =
-        sqlx::query_as("SELECT name, is_group, is_default FROM conversations WHERE id = $1")
+    let (name, is_group): (Option<String>, bool) =
+        sqlx::query_as("SELECT name, is_group FROM conversations WHERE id = $1")
             .bind(id)
             .fetch_optional(&state.db)
             .await?
@@ -496,7 +493,7 @@ pub async fn load_conversation(state: &AppState, id: Uuid, viewer: Option<Uuid>)
         .await?,
         None => 0,
     };
-    Ok(Conversation { id, name, is_group, members, last_message, unread, is_default })
+    Ok(Conversation { id, name, is_group, members, last_message, unread, is_default: false })
 }
 
 async fn list_conversations(
@@ -506,6 +503,7 @@ async fn list_conversations(
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM conversations c
          JOIN conversation_members m ON m.conversation_id = c.id AND m.user_id = $1
+         WHERE c.guild_id IS NULL
          ORDER BY COALESCE((SELECT max(created_at) FROM messages WHERE conversation_id = c.id), c.created_at) DESC",
     )
     .bind(uid)
@@ -559,7 +557,7 @@ async fn create_conversation(
     all.sort();
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM conversations c
-         WHERE c.is_group = $2 AND NOT c.is_default
+         WHERE c.is_group = $2 AND c.guild_id IS NULL
            AND (SELECT array_agg(user_id ORDER BY user_id) FROM conversation_members WHERE conversation_id = c.id) = $1
          LIMIT 1",
     )
@@ -598,12 +596,15 @@ async fn group_guard(state: &AppState, conv: Uuid, uid: Uuid) -> AppResult<()> {
     if !is_member(state, conv, uid).await? {
         return Err(AppError::Forbidden);
     }
-    let (is_group, is_default): (bool, bool) =
-        sqlx::query_as("SELECT is_group, is_default FROM conversations WHERE id = $1")
+    let (is_group, in_guild): (bool, bool) =
+        sqlx::query_as("SELECT is_group, guild_id IS NOT NULL FROM conversations WHERE id = $1")
             .bind(conv)
             .fetch_one(&state.db)
             .await?;
-    if !is_group || is_default {
+    if in_guild {
+        return Err(AppError::BadRequest("action impossible sur un salon".into()));
+    }
+    if !is_group {
         return Err(AppError::BadRequest("impossible sur cette discussion".into()));
     }
     Ok(())

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/store.svelte'
   import Icon from './Icon.svelte'
+  import { askPermission } from '../lib/notify'
   import { ini, col } from '../lib/util'
 
   const ST = { on: ['#5fd08a', 'En ligne'], away: ['#f2c14e', 'Absent'], dnd: ['#e5484d', 'Ne pas déranger'] } as const
@@ -29,11 +30,11 @@
     <div class="grp hg" class:hide={app.alt} inert={app.alt}>
       <button class="tab" class:on={app.screen === 'dis'} aria-current={app.screen === 'dis' ? 'page' : undefined} onclick={() => app.go('dis')} aria-label="Discussion{app.totalUnread ? `, ${app.totalUnread} non lus` : ''}" title="Discussion"><Icon name="chat" size={22} />{#if app.totalUnread}<span class="badge">{app.totalUnread > 99 ? '99+' : app.totalUnread}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Contacts et appels{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Contacts & appels"><Icon name="phone" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
-      <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés" title="Communautés"><Icon name="coms" size={22} /></button>
+      <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés{app.guildUnread ? ', non lu' : ''}" aria-current={app.screen === 'com' ? 'page' : undefined} title="Communautés"><Icon name="coms" size={22} />{#if app.guildUnread && app.screen !== 'com'}<span class="badge" style="min-width:12px;height:12px;padding:0;top:2px;right:2px"></span>{/if}</button>
     </div>
     <div class="grp hg" class:hide={!app.alt} inert={!app.alt}>
       <button class="tab" class:on={app.screen === 'pro'} onclick={() => app.go('pro')} aria-label="Profil et thèmes" title="Profil & thèmes"><Icon name="palette" size={22} /></button>
-      <button class="tab" onclick={() => { app.prefs.notifs = !app.prefs.notifs }} aria-pressed={app.prefs.notifs} aria-label="Notifications {app.prefs.notifs ? 'activées' : 'coupées'}" title="Notifications {app.prefs.notifs ? 'activées' : 'coupées'} (clic pour changer)" style="opacity:{app.prefs.notifs ? 1 : 0.5}"><Icon name="bell" size={22} /></button>
+      <button class="tab" onclick={() => { app.prefs.notifs = !app.prefs.notifs; if (app.prefs.notifs) askPermission(); app.toast(app.prefs.notifs ? 'Notifications activées' : 'Notifications coupées') }} aria-pressed={app.prefs.notifs} aria-label="Notifications {app.prefs.notifs ? 'activées' : 'coupées'}" title="Notifications {app.prefs.notifs ? 'activées' : 'coupées'} (clic pour changer)" style="opacity:{app.prefs.notifs ? 1 : 0.5}"><Icon name="bell" size={22} /></button>
       <button class="tab" class:on={app.screen === 'set'} onclick={() => app.go('set')} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
     </div>
   </nav>
@@ -69,7 +70,7 @@
 </aside>
 
 <div class="drop" class:on={app.prof} inert={!app.prof} style="position:absolute;top:70px;right:14px;width:240px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:12px;box-shadow:0 18px 40px rgba(0,0,0,.5);z-index:21;display:flex;flex-direction:column;gap:4px">
-  <p style="margin:0 0 6px;font-size:13px;color:var(--muted)">Ton statut</p>
+  <p style="margin:0 0 6px;font-size:13px;color:var(--muted)">Ton statut <span style="font-size:11px">(« Ne pas déranger » coupe sons et notifications ; les autres ne le voient pas encore)</span></p>
   {#each Object.entries(ST) as [k, [color, label]] (k)}
     <button class="tab" onclick={() => { app.status = k as 'on'; app.prof = false }} style="justify-content:flex-start;background:{app.status === k ? 'var(--surface2)' : 'transparent'};color:var(--text)">
       <span style="width:10px;height:10px;border-radius:50%;background:{color}"></span>{label}

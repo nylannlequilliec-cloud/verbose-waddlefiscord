@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, type Prefs } from '../lib/store.svelte'
+  import { app, touch, type Prefs } from '../lib/store.svelte'
   import { PRESETS } from '../lib/theme'
   import { askPermission } from '../lib/notify'
 
@@ -16,13 +16,6 @@
       { k: 'typing', label: 'Indicateur « écrit… »', hint: "Montrer quand quelqu'un écrit", type: 't' },
       { k: 'h24', label: 'Heure sur 24 h', hint: '21:04 au lieu de 9:04 PM', type: 't' },
       { k: 'enter', label: 'Envoyer avec Entrée', hint: 'Maj + Entrée pour un retour à la ligne', type: 't' },
-    ] },
-    { title: 'Appels', desc: "Enregistrés dès maintenant, appliqués quand les vrais appels arrivent.", soon: true, items: [
-      { k: 'dockTab', label: "Languette d'appel", hint: 'Contrôles sous la barre du haut quand tu es ailleurs', type: 't' },
-      { k: 'noise', label: 'Suppression du bruit', hint: 'Filtre clavier, ventilo, rue', type: 't' },
-      { k: 'echo', label: "Annulation d'écho", hint: 'Utile sans casque', type: 't' },
-      { k: 'ptt', label: 'Appuyer pour parler', hint: 'Micro actif seulement en maintenant une touche', type: 't' },
-      { k: 'outVol', label: 'Volume de sortie', hint: 'Volume de tous les participants', type: 'r', min: 0, max: 200, step: 5, unit: '%' },
     ] },
     { title: 'Notifications', desc: 'Quand un message arrive et que tu regardes ailleurs.', items: [
       { k: 'notifs', label: 'Notifications', hint: "Sur l'ordinateur et le téléphone (statut « Ne pas déranger » = silence)", type: 't' },
@@ -98,7 +91,7 @@
       <div class="card flat it" style="animation-delay:{si * 60}ms;padding:16px 18px 8px;opacity:{sec.soon ? 0.6 : 1}">
         <h2 style="margin:0;font-size:16px">{sec.title}</h2>
         <p style="margin:4px 0 8px;font-size:13px;color:var(--muted)">{sec.desc}</p>
-        {#each sec.items as it (it.k)}
+        {#each sec.items.filter((x) => !(touch && x.k === 'enter')) as it (it.k)}
           {@const v = app.prefs[it.k]}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;border-top:1px solid var(--border);padding:6px 0">
             <span style="display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:600">{it.label}</span><span style="font-size:12px;color:var(--muted)">{it.hint}</span></span>

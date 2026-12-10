@@ -12,6 +12,10 @@ pub enum AppError {
     #[error("introuvable")]
     NotFound,
     #[error("{0}")]
+    NotFoundMsg(String),
+    #[error("{0}")]
+    ForbiddenMsg(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("trop d'essais, réessaie dans quelques minutes")]
     TooMany,
@@ -31,7 +35,8 @@ impl IntoResponse for AppError {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::Forbidden => StatusCode::FORBIDDEN,
-            AppError::NotFound => StatusCode::NOT_FOUND,
+            AppError::NotFound | AppError::NotFoundMsg(_) => StatusCode::NOT_FOUND,
+            AppError::ForbiddenMsg(_) => StatusCode::FORBIDDEN,
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::TooMany => StatusCode::TOO_MANY_REQUESTS,
             AppError::Internal(detail) => {

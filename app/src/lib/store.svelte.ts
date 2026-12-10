@@ -1,5 +1,5 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
-import { Api, ApiError, Gateway, normalizeServer, type Conversation, type Friends, type Message, type ServerEvent, type User } from './api'
+import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversation, type Friends, type Guild, type Message, type ServerEvent, type User } from './api'
 import { THEMES, toCode, type Theme } from './theme'
 import { load, loadRaw, save, PAL } from './util'
 import { ding, notify, askPermission } from './notify'
@@ -20,7 +20,7 @@ export type Prefs = typeof DEFAULT_PREFS
 export const DEFAULT_LOOK = {
   themeName: 'Nuit', theme: THEMES.Nuit as Theme, code: toCode(THEMES.Nuit),
   bz: [0.2, 0.8, 0.2, 1], spd: 1, preset: 'fiscord',
-  banner: 0, deco: 'neon', effect: 'spark', bio: 'Je code Fiscord avec mes potes.',
+  banner: 0, deco: 'neon', effect: 'spark', bio: '',
 }
 
 export interface Folder { id: string; name: string; color: string; open: boolean; m: string[] }
@@ -42,6 +42,10 @@ class Store {
   online = $state<Record<string, boolean>>({})
   link = $state<'on' | 'off'>('off')
   notice = $state('')
+  /** Petit message éphémère en bas de l'écran. */
+  toastMsg = $state('')
+  private toastTimer: ReturnType<typeof setTimeout> | undefined
+  toast(t: string) { this.toastMsg = t; clearTimeout(this.toastTimer); this.toastTimer = setTimeout(() => (this.toastMsg = ''), 2200) }
 
   // --- données serveur
   users = $state<User[]>([])
@@ -51,6 +55,11 @@ class Store {
   typing = $state<Record<string, Record<string, number>>>({})
   /** Messages arrivés en direct (seuls eux sont animés). */
   live = new Set<string>()
+
+  // --- serveurs (communautés)
+  guilds = $state<Guild[]>([])
+  guild = $state<string | null>(localStorage.getItem('fiscord.guild'))
+  chan = $state<string | null>(localStorage.getItem('fiscord.chan'))
 
   // --- interface
   screen = $state<Screen>('dis')
@@ -82,7 +91,8 @@ class Store {
     this.api.onUnauthorized = () => this.expired()
     $effect.root(() => {
       $effect(() => save('prefs', this.prefs))
-      $effect(() => save('look', this.look))
+      $effect(() => { if (this.me) save('look.' + this.me.id, this.look) })
+      $effect(() => { localStorage.setItem('fiscord.guild', this.guild ?? ''); localStorage.setItem('fiscord.chan', this.chan ?? '') })
       $effect(() => { if (this.me) save('folders.' + this.me.id, this.folders) })
       $effect(() => { if (this.me) save('favs.' + this.me.id, this.favs) })
       $effect(() => { localStorage.setItem('fiscord.status', this.status) })
@@ -90,7 +100,7 @@ class Store {
     if (typeof window !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         this.visible = !document.hidden
-        if (this.visible) { this.gw?.poke(); if (this.screen === 'dis' && this.conv) this.markRead(this.conv) }
+        if (this.visible) { this.gw?.poke(); const a = this.activeConv; if (a) this.markRead(a) }
       })
       window.addEventListener('online', () => this.gw?.poke())
       window.addEventListener('focus', () => this.gw?.poke())
@@ -121,7 +131,19 @@ class Store {
     return others.map((m) => m.display_name).join(', ') || 'Moi'
   }
   get current() { return this.convs.find((c) => c.id === this.conv) }
+  get currentGuild() { return this.guilds.find((g) => g.id === this.guild) }
+  get currentChannel() { return this.currentGuild?.channels.find((c) => c.id === this.chan) }
+  /** La conversation affichée à l'écran en ce moment (discussion ou salon). */
+  get activeConv(): string | null {
+    if (this.screen === 'dis') return this.conv
+    if (this.screen === 'com') return this.currentChannel?.conversation_id ?? null
+    return null
+  }
   totalUnread = $derived(this.convs.reduce((n, c) => n + (c.unread || 0), 0))
+  guildUnread = $derived(this.guilds.some((g) => g.channels.some((c) => c.unread > 0)))
+  private channelOf(convId: string): Channel | undefined {
+    for (const g of this.guilds) for (const c of g.channels) if (c.conversation_id === convId) return c
+  }
 
   // ---------- session
   async auth(mode: 'login' | 'register', server: string, username: string, password: string, invite: string, display?: string) {
@@ -149,11 +171,14 @@ class Store {
 
   private async start(me: User) {
     this.me = me
-    this.folders = loadRaw('folders.' + me.id, loadRaw('folders', []))
-    this.favs = loadRaw('favs.' + me.id, loadRaw('favs', {}))
+    this.folders = loadRaw('folders.' + me.id, [])
+    this.favs = loadRaw('favs.' + me.id, {})
+    this.look = load('look.' + me.id, { ...DEFAULT_LOOK })
     await this.reload()
     if (!this.conv || !this.convs.some((c) => c.id === this.conv)) this.conv = this.convs[0]?.id ?? null
     if (this.conv) await this.openConv(this.conv)
+    const chConv = this.currentChannel?.conversation_id
+    if (chConv) await this.openConvData(chConv)
     this.gw?.close()
     this.gw = new Gateway(() => this.api.wsUrl(), (e) => this.onEvent(e), (s) => {
       const was = this.link
@@ -168,19 +193,22 @@ class Store {
   /** Recharge tout depuis le serveur. `afterCut` : on vide les caches pour ne rien rater. */
   private async reload(afterCut = false) {
     try {
-      const [users, convs, friends] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends()])
+      const [users, convs, friends, guilds] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends(), this.api.guilds()])
       this.users = users
       this.convs = convs
       this.friends = friends
+      this.setGuilds(guilds)
       if (afterCut) {
-        for (const id of Object.keys(this.msgs)) if (id !== this.conv) delete this.msgs[id]
-        if (this.conv) {
-          const fresh = await this.api.messages(this.conv)
-          const list = this.msgs[this.conv] ?? []
+        const keep = [this.conv, this.currentChannel?.conversation_id].filter(Boolean) as string[]
+        for (const id of Object.keys(this.msgs)) if (!keep.includes(id)) delete this.msgs[id]
+        for (const id of keep) {
+          const fresh = await this.api.messages(id)
+          const list = this.msgs[id] ?? []
           for (const m of fresh) insertSorted(list, m)
-          this.msgs[this.conv] = list
-          if (this.screen === 'dis' && this.visible) this.markRead(this.conv)
+          this.msgs[id] = list
         }
+        const a = this.activeConv
+        if (a && this.visible) this.markRead(a)
       }
     } catch { /* on réessaiera à la prochaine reconnexion */ }
   }
@@ -198,6 +226,7 @@ class Store {
     this.convs = []
     this.msgs = {}
     this.users = []
+    this.guilds = []
     this.inCall = false
     localStorage.removeItem('fiscord.token')
   }
@@ -237,7 +266,7 @@ class Store {
   }
 
   markRead(id: string) {
-    const c = this.convs.find((x) => x.id === id)
+    const c = this.convs.find((x) => x.id === id) ?? this.channelOf(id)
     if (c && c.unread) { c.unread = 0; this.api.markRead(id).catch(() => {}) }
   }
 
@@ -250,15 +279,16 @@ class Store {
     return true
   }
 
-  async send(text: string) {
-    if (!this.conv) return
-    const m = await this.api.send(this.conv, text)
+  async send(text: string, conv = this.activeConv) {
+    if (!conv) return
+    const m = await this.api.send(conv, text)
     // On l'affiche tout de suite, même si le temps réel est coupé (le doublon est ignoré).
     this.addMessage(m, true)
   }
 
   sendTyping() {
-    if (this.conv) this.gw?.send({ type: 'typing', conversation_id: this.conv })
+    const c = this.activeConv
+    if (c) this.gw?.send({ type: 'typing', conversation_id: c })
   }
 
   async startConversation(userIds: string[], name?: string) {
@@ -293,14 +323,21 @@ class Store {
     const isNew = list ? insertSorted(list, m) : true
     if (!isNew) return
     this.live.add(m.id)
-    const i = this.convs.findIndex((c) => c.id === m.conversation_id)
-    if (i < 0) { this.reload(); return }
-    const c = this.convs[i]
     const fromMe = mine || m.author_id === this.me?.id
-    const watching = this.screen === 'dis' && this.conv === m.conversation_id && this.visible
+    const watching = this.activeConv === m.conversation_id && this.visible
+    if (this.typing[m.conversation_id]) delete this.typing[m.conversation_id][m.author_id]
+    const i = this.convs.findIndex((c) => c.id === m.conversation_id)
+    if (i < 0) {
+      const ch = this.channelOf(m.conversation_id)
+      if (!ch) { this.reload(); return }
+      // Salon de serveur : pas de son ni de notification pour chaque message (comme Discord).
+      if (watching) this.markRead(m.conversation_id)
+      else if (!fromMe) ch.unread = (ch.unread || 0) + 1
+      return
+    }
+    const c = this.convs[i]
     const updated = { ...c, last_message: m, unread: fromMe || watching ? c.unread : (c.unread || 0) + 1 }
     this.convs = [updated, ...this.convs.filter((_, j) => j !== i)]
-    if (this.typing[m.conversation_id]) delete this.typing[m.conversation_id][m.author_id]
     if (!fromMe) {
       if (watching) this.markRead(m.conversation_id)
       else this.signal(updated, m)
@@ -330,6 +367,13 @@ class Store {
         break
       case 'conversation_created':
         this.upsertConv(e.conversation)
+        break
+      case 'guilds_changed':
+        this.loadGuilds()
+        break
+      case 'guild_removed':
+        this.guilds = this.guilds.filter((g) => g.id !== e.guild_id)
+        if (this.guild === e.guild_id) this.pickGuild(this.guilds[0]?.id ?? null)
         break
       case 'conversation_removed':
         this.removeConv(e.conversation_id)
@@ -364,7 +408,88 @@ class Store {
     this.screen = s
     this.search = false
     this.prof = false
-    if (s === 'dis' && this.conv) this.markRead(this.conv)
+    const a = this.activeConv
+    if (a) { if (this.msgs[a]) this.markRead(a); else this.openConvData(a) }
+  }
+
+  // ---------- serveurs (communautés)
+  private setGuilds(list: Guild[]) {
+    // On garde le compteur local de non-lus si le serveur n'en sait pas plus.
+    this.guilds = list
+    if (!this.guild || !list.some((g) => g.id === this.guild)) this.guild = list[0]?.id ?? null
+    const g = this.currentGuild
+    if (g && (!this.chan || !g.channels.some((c) => c.id === this.chan))) this.chan = g.channels.find((c) => c.kind === 'text')?.id ?? null
+  }
+  async loadGuilds() {
+    try { this.setGuilds(await this.api.guilds()); this.users = await this.api.users() } catch { /* réessai à la reconnexion */ }
+  }
+  private async openConvData(id: string) {
+    if (!this.msgs[id]) { try { this.msgs[id] = await this.api.messages(id) } catch { /* plus tard */ } }
+    if (this.activeConv === id) this.markRead(id)
+  }
+  pickGuild(id: string | null) {
+    this.guild = id
+    const g = this.currentGuild
+    this.chan = g?.channels.find((c) => c.kind === 'text')?.id ?? null
+    const a = this.currentChannel?.conversation_id
+    if (a) this.openConvData(a)
+  }
+  pickChannel(id: string) {
+    const ch = this.currentGuild?.channels.find((c) => c.id === id)
+    if (!ch || ch.kind !== 'text') return
+    this.chan = id
+    if (ch.conversation_id) this.openConvData(ch.conversation_id)
+  }
+  private upsertGuild(g: Guild) {
+    const i = this.guilds.findIndex((x) => x.id === g.id)
+    if (i >= 0) this.guilds[i] = g
+    else this.guilds = [...this.guilds, g]
+  }
+  async createGuild(name: string) {
+    const g = await this.api.createGuild(name)
+    this.upsertGuild(g)
+    this.pickGuild(g.id)
+    return g
+  }
+  async joinGuild(code: string) {
+    const g = await this.api.joinInvite(code.trim().replace(/^.*\//, ''))
+    this.upsertGuild(g)
+    this.go('com')
+    this.pickGuild(g.id)
+    this.users = await this.api.users().catch(() => this.users)
+    return g
+  }
+  previewInvite(code: string) { return this.api.previewInvite(code.trim().replace(/^.*\//, '')) }
+  async renameGuild(id: string, name: string) { this.upsertGuild(await this.api.renameGuild(id, name)) }
+  async leaveGuild(id: string) { await this.api.leaveGuild(id); this.dropGuild(id) }
+  async deleteGuild(id: string) { await this.api.deleteGuild(id); this.dropGuild(id) }
+  private dropGuild(id: string) {
+    this.guilds = this.guilds.filter((g) => g.id !== id)
+    if (this.guild === id) this.pickGuild(this.guilds[0]?.id ?? null)
+  }
+  async createChannel(name: string, kind: 'text' | 'voice') {
+    if (!this.guild) return
+    const c = await this.api.createChannel(this.guild, name, kind)
+    await this.loadGuilds()
+    if (kind === 'text') this.pickChannel(c.id)
+  }
+  async editChannel(id: string, patch: { name?: string; topic?: string }) { await this.api.editChannel(id, patch); await this.loadGuilds() }
+  async deleteChannel(id: string) { await this.api.deleteChannel(id); await this.loadGuilds() }
+  members(id: string) { return this.api.members(id) }
+  setRole(g: string, u: string, r: 'owner' | 'admin' | 'member') { return this.api.setRole(g, u, r) }
+  kick(g: string, u: string) { return this.api.kick(g, u) }
+  ban(g: string, u: string) { return this.api.ban(g, u) }
+  unban(g: string, u: string) { return this.api.unban(g, u) }
+  bans(g: string) { return this.api.bans(g) }
+  createInvite(g: string, maxAge?: number | null, maxUses?: number | null) { return this.api.createInvite(g, maxAge, maxUses) }
+  invites(g: string) { return this.api.invites(g) }
+  revokeInvite(code: string) { return this.api.revokeInvite(code) }
+  /** Envoie une invitation à un ami en message privé (crée la discussion si besoin, sans changer d'écran). */
+  async sendInviteTo(friendId: string, code: string, guildName: string) {
+    const c = await this.api.createConversation([friendId])
+    this.upsertConv(c)
+    const m = await this.api.send(c.id, `Rejoins mon serveur « ${guildName} » sur Fiscord : fiscord://invite/${code}`)
+    this.addMessage(m, true)
   }
 
   // ---------- appel (interface)

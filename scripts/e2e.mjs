@@ -29,7 +29,7 @@ const login = await call('POST', '/api/login', { username: 'LEA' + rnd, password
 assert(login.status === 200, 'connexion (pseudo insensible à la casse)')
 
 const convsA = (await call('GET', '/api/conversations', null, a.token)).body
-assert(convsA.some((c) => c.name === 'Général'), 'groupe « Général » rejoint automatiquement')
+assert(Array.isArray(convsA) && convsA.length === 0, 'plus de groupe « Général » automatique')
 
 // Hugo ouvre le gateway
 const ws = new WebSocket(BASE.replace(/^http/, 'ws') + '/ws?token=' + b.token)
@@ -95,6 +95,117 @@ assert(ren.body?.display_name === 'Hugo B.', 'pseudo affiché modifié')
 
 const anon = await call('GET', '/api/conversations')
 assert(anon.status === 401, 'sans jeton : refusé')
+
+// ---------------------------------------------------------------- serveurs (guilds)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const badName = await call('POST', '/api/guilds', { name: '   ' }, a.token)
+assert(badName.status === 400, 'serveur : nom vide refusé')
+const g = (await call('POST', '/api/guilds', { name: '  Les potes  ' }, a.token)).body
+assert(g?.name === 'Les potes' && g.my_role === 'owner' && g.member_count === 1 && g.owner_id === a.user.id, 'serveur créé (Léa propriétaire)')
+assert(g.channels.length === 2 && g.channels[0].kind === 'text' && g.channels[0].name === 'général' && g.channels[0].position === 0
+  && g.channels[0].conversation_id && g.channels[1].kind === 'voice' && g.channels[1].conversation_id === null, 'salons #général et vocal créés')
+const general = g.channels[0]
+
+const inv = (await call('POST', `/api/guilds/${g.id}/invites`, {}, a.token)).body
+assert(/^[A-HJ-NP-Z2-9]{8}$/.test(inv?.code ?? ''), `invitation créée (${inv?.code})`)
+const age = new Date(inv.expires_at) - Date.now()
+assert(age > 6.9 * 86400e3 && age < 7.1 * 86400e3 && inv.max_uses === null && inv.uses === 0, 'invitation : 7 jours par défaut, illimitée')
+const forever = (await call('POST', `/api/guilds/${g.id}/invites`, { max_age_secs: null, max_uses: 5 }, a.token)).body
+assert(forever.expires_at === null && forever.max_uses === 5, 'invitation sans expiration (max_age_secs: null)')
+const prev = (await call('GET', `/api/invites/${inv.code.toLowerCase()}`, null, b.token)).body
+assert(prev?.guild_name === 'Les potes' && prev.member_count === 1 && prev.already_member === false && prev.guild_id === g.id, 'aperçu de l\'invitation (code en minuscules)')
+const nope = await call('GET', '/api/invites/ZZZZZZZZ', null, b.token)
+assert(nope.status === 404 && /expirée ou invalide/.test(nope.body.error), 'invitation inconnue : 404')
+
+events.length = 0
+const joined = (await call('POST', `/api/invites/${inv.code.toLowerCase()}`, null, b.token)).body
+assert(joined?.id === g.id && joined.my_role === 'member' && joined.member_count === 2, 'Hugo rejoint le serveur')
+const again = (await call('POST', `/api/invites/${inv.code}`, null, b.token)).body
+assert(again?.id === g.id, 'rejoindre deux fois : renvoie simplement le serveur')
+const invs = (await call('GET', `/api/guilds/${g.id}/invites`, null, a.token)).body
+assert(invs.find((i) => i.code === inv.code)?.uses === 1, 'invitation utilisée une seule fois')
+await sleep(200)
+assert(events.some((e) => e.type === 'guilds_changed' && e.guild_id === g.id), 'gateway : guilds_changed reçu')
+const members = (await call('GET', `/api/guilds/${g.id}/members`, null, b.token)).body
+assert(members.length === 2 && members[0].role === 'owner' && members[0].user.id === a.user.id && members[1].role === 'member', 'liste des membres (propriétaire en premier)')
+
+const chMsg = (await call('POST', `/api/conversations/${general.conversation_id}/messages`, { content: 'Bienvenue !' }, a.token)).body
+await sleep(300)
+assert(events.some((e) => e.type === 'message_created' && e.message.id === chMsg.id), 'message de #général reçu en temps réel')
+const gB = (await call('GET', '/api/guilds', null, b.token)).body
+assert(gB.length === 1 && gB[0].channels[0].unread === 1, 'salon : 1 non lu')
+await call('POST', `/api/conversations/${general.conversation_id}/read`, null, b.token)
+const gB2 = (await call('GET', '/api/guilds', null, b.token)).body
+assert(gB2[0].channels[0].unread === 0, 'salon marqué comme lu')
+const convsB = (await call('GET', '/api/conversations', null, b.token)).body
+assert(!convsB.some((c) => c.id === general.conversation_id), 'le salon n\'apparaît pas dans les discussions')
+const renConv = await call('PATCH', `/api/conversations/${general.conversation_id}`, { name: 'x' }, b.token)
+const leaveConv = await call('DELETE', `/api/conversations/${general.conversation_id}/members/me`, null, b.token)
+assert(renConv.status === 400 && leaveConv.status === 400 && /salon/.test(renConv.body.error), 'routes de groupe refusées sur un salon')
+
+const chDenied = await call('POST', `/api/guilds/${g.id}/channels`, { name: 'test', kind: 'text' }, b.token)
+assert(chDenied.status === 403, 'un membre simple ne peut pas créer de salon')
+assert((await call('GET', `/api/guilds/${g.id}/invites`, null, b.token)).status === 403, 'un membre simple ne voit pas les invitations')
+assert((await call('PATCH', `/api/guilds/${g.id}/members/${b.user.id}`, { role: 'admin' }, a.token)).status === 204, 'Hugo promu admin')
+const ch = (await call('POST', `/api/guilds/${g.id}/channels`, { name: '  Mon Salon ', kind: 'text' }, b.token)).body
+assert(ch?.name === 'mon-salon' && ch.position === 2 && ch.conversation_id, 'un admin crée un salon (nom normalisé)')
+const topic = (await call('PATCH', `/api/channels/${ch.id}`, { topic: 'Le sujet' }, b.token)).body
+assert(topic?.topic === 'Le sujet', 'sujet du salon modifié')
+assert((await call('PATCH', `/api/guilds/${g.id}`, { name: 'Les copains' }, b.token)).body?.name === 'Les copains', 'un admin renomme le serveur')
+assert((await call('DELETE', `/api/guilds/${g.id}`, null, b.token)).status === 403, 'un admin ne peut pas supprimer le serveur')
+
+// L'intrus rejoint, voit Léa (membre commun) puis se fait expulser et bannir
+const cj = (await call('POST', `/api/invites/${inv.code}`, null, c.token)).body
+assert(cj?.channels?.length === 3, 'un 3e compte rejoint (3 salons)')
+const cUsers = (await call('GET', '/api/users', null, c.token)).body
+assert(cUsers.some((u) => u.id === a.user.id), 'les membres des serveurs communs sont visibles (/api/users)')
+assert((await call('DELETE', `/api/guilds/${g.id}/members/${a.user.id}`, null, b.token)).status === 403, 'personne ne peut expulser le propriétaire')
+assert((await call('DELETE', `/api/guilds/${g.id}/members/${b.user.id}`, null, b.token)).status === 400, 'impossible de s\'expulser soi-même')
+assert((await call('DELETE', `/api/guilds/${g.id}/members/${b.user.id}`, null, c.token)).status === 403, 'un membre ne peut pas expulser')
+assert((await call('DELETE', `/api/guilds/${g.id}/members/${c.user.id}`, null, b.token)).status === 204, 'un admin expulse un membre')
+assert((await call('GET', '/api/guilds', null, c.token)).body.length === 0, 'l\'expulsé n\'a plus le serveur')
+assert((await call('GET', `/api/conversations/${general.conversation_id}/messages`, null, c.token)).status === 403, 'l\'expulsé ne lit plus le salon')
+await call('POST', `/api/invites/${inv.code}`, null, c.token)
+assert((await call('PUT', `/api/guilds/${g.id}/bans/${c.user.id}`, null, b.token)).status === 204, 'un admin bannit un membre')
+const bans = (await call('GET', `/api/guilds/${g.id}/bans`, null, a.token)).body
+assert(bans.length === 1 && bans[0].id === c.user.id, 'liste des bannis')
+const cBack = await call('POST', `/api/invites/${inv.code}`, null, c.token)
+assert(cBack.status === 403 && /banni/.test(cBack.body.error), 'un banni ne peut pas revenir')
+assert((await call('DELETE', `/api/guilds/${g.id}/bans/${c.user.id}`, null, a.token)).status === 204, 'débannissement')
+
+// Salons : suppression, mais pas du dernier salon texte
+assert((await call('DELETE', `/api/channels/${ch.id}`, null, b.token)).status === 204, 'salon supprimé')
+const last = await call('DELETE', `/api/channels/${general.id}`, null, a.token)
+assert(last.status === 400, 'impossible de supprimer le dernier salon texte')
+
+// Invitation révoquée
+assert((await call('DELETE', `/api/invites/${forever.code}`, null, a.token)).status === 204, 'invitation révoquée')
+assert((await call('GET', `/api/invites/${forever.code}`, null, b.token)).status === 404, 'invitation révoquée : 404')
+
+// Quitter
+const ownerLeave = await call('DELETE', `/api/guilds/${g.id}/members/me`, null, a.token)
+assert(ownerLeave.status === 400 && /transfère ou supprime/.test(ownerLeave.body.error), 'le propriétaire ne peut pas quitter')
+events.length = 0
+assert((await call('DELETE', `/api/guilds/${g.id}/members/me`, null, b.token)).status === 204, 'Hugo quitte le serveur')
+await sleep(200)
+assert(events.some((e) => e.type === 'guild_removed' && e.guild_id === g.id), 'gateway : guild_removed après avoir quitté')
+assert((await call('GET', `/api/guilds/${g.id}/members`, null, b.token)).status === 404, 'plus membre : 404')
+
+// Transfert de propriété puis suppression
+await call('POST', `/api/invites/${inv.code}`, null, b.token)
+assert((await call('PATCH', `/api/guilds/${g.id}/members/${b.user.id}`, { role: 'owner' }, a.token)).status === 204, 'transfert de propriété')
+const gA = (await call('GET', '/api/guilds', null, a.token)).body[0]
+assert(gA.my_role === 'admin' && gA.owner_id === b.user.id, 'l\'ancien propriétaire devient admin')
+events.length = 0
+assert((await call('DELETE', `/api/guilds/${g.id}`, null, b.token)).status === 204, 'serveur supprimé par son propriétaire')
+await sleep(200)
+assert(events.some((e) => e.type === 'guild_removed' && e.guild_id === g.id), 'gateway : guild_removed après suppression')
+assert((await call('GET', '/api/guilds', null, a.token)).body.length === 0, 'le serveur a disparu pour tout le monde')
+
+const d = (await call('POST', '/api/register', { username: 'neuf' + rnd, password: 'motdepasse4', invite: INVITE })).body
+const dConvs = (await call('GET', '/api/conversations', null, d.token)).body
+const dGuilds = (await call('GET', '/api/guilds', null, d.token)).body
+assert(dConvs.length === 0 && dGuilds.length === 0, 'un nouvel inscrit n\'a aucune discussion ni serveur')
 
 ws.close()
 console.log('\nTous les tests passent.')

@@ -44,3 +44,22 @@ export function ding(volume = 0.15) {
     }
   } catch { /* pas de son possible */ }
 }
+
+/** Ouvre un lien dans le navigateur du système (jamais dans l'app). */
+export async function openLink(url: string) {
+  if (!/^https?:\/\//i.test(url)) return
+  if (inTauri()) {
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    await openUrl(url)
+  } else window.open(url, '_blank', 'noopener')
+}
+
+/** Copie un texte dans le presse-papiers ; renvoie false si impossible. */
+export async function copyText(t: string) {
+  try { await navigator.clipboard.writeText(t); return true } catch {
+    try {
+      const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select()
+      const ok = document.execCommand('copy'); a.remove(); return ok
+    } catch { return false }
+  }
+}

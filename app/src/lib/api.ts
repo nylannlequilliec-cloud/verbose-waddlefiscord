@@ -9,6 +9,16 @@ export interface Friends { friends: User[]; incoming: User[]; outgoing: User[] }
 export type Relation = 'none' | 'friend' | 'incoming' | 'outgoing'
 export interface SearchHit extends User { relation: Relation }
 
+export type Role = 'owner' | 'admin' | 'member'
+export interface Channel {
+  id: string; guild_id: string; name: string; topic: string; kind: 'text' | 'voice'
+  position: number; conversation_id: string | null; unread: number
+}
+export interface Guild { id: string; name: string; owner_id: string; my_role: Role; member_count: number; channels: Channel[] }
+export interface Member { user: User; role: Role }
+export interface Invite { code: string; guild_id: string; created_by: string; expires_at: string | null; max_uses: number | null; uses: number }
+export interface InvitePreview { code: string; guild_id: string; guild_name: string; member_count: number; already_member: boolean }
+
 export type ServerEvent =
   | { type: 'hello'; user: User; online: string[] }
   | { type: 'message_created'; message: Message }
@@ -18,6 +28,8 @@ export type ServerEvent =
   | { type: 'presence'; user_id: string; online: boolean }
   | { type: 'user_updated'; user: User }
   | { type: 'friends_changed' }
+  | { type: 'guilds_changed'; guild_id: string }
+  | { type: 'guild_removed'; guild_id: string }
   | { type: 'pong' }
 
 export class ApiError extends Error {
@@ -118,6 +130,32 @@ export class Api {
   send(conv: string, content: string) {
     return this.req<Message>('POST', `/api/conversations/${conv}/messages`, { content })
   }
+
+  // --- serveurs (communautés)
+  guilds() { return this.req<Guild[]>('GET', '/api/guilds') }
+  createGuild(name: string) { return this.req<Guild>('POST', '/api/guilds', { name }) }
+  renameGuild(id: string, name: string) { return this.req<Guild>('PATCH', `/api/guilds/${id}`, { name }) }
+  deleteGuild(id: string) { return this.req('DELETE', `/api/guilds/${id}`) }
+  members(id: string) { return this.req<Member[]>('GET', `/api/guilds/${id}/members`) }
+  leaveGuild(id: string) { return this.req('DELETE', `/api/guilds/${id}/members/me`) }
+  setRole(id: string, user: string, role: Role) { return this.req('PATCH', `/api/guilds/${id}/members/${user}`, { role }) }
+  kick(id: string, user: string) { return this.req('DELETE', `/api/guilds/${id}/members/${user}`) }
+  ban(id: string, user: string) { return this.req('PUT', `/api/guilds/${id}/bans/${user}`) }
+  unban(id: string, user: string) { return this.req('DELETE', `/api/guilds/${id}/bans/${user}`) }
+  bans(id: string) { return this.req<User[]>('GET', `/api/guilds/${id}/bans`) }
+  createChannel(id: string, name: string, kind: 'text' | 'voice') { return this.req<Channel>('POST', `/api/guilds/${id}/channels`, { name, kind }) }
+  editChannel(id: string, patch: { name?: string; topic?: string }) { return this.req<Channel>('PATCH', `/api/channels/${id}`, patch) }
+  deleteChannel(id: string) { return this.req('DELETE', `/api/channels/${id}`) }
+  createInvite(id: string, max_age_secs?: number | null, max_uses?: number | null) {
+    const body: Record<string, unknown> = {}
+    if (max_age_secs !== undefined) body.max_age_secs = max_age_secs
+    if (max_uses !== undefined) body.max_uses = max_uses
+    return this.req<Invite>('POST', `/api/guilds/${id}/invites`, body)
+  }
+  invites(id: string) { return this.req<Invite[]>('GET', `/api/guilds/${id}/invites`) }
+  revokeInvite(code: string) { return this.req('DELETE', `/api/invites/${encodeURIComponent(code)}`) }
+  previewInvite(code: string) { return this.req<InvitePreview>('GET', `/api/invites/${encodeURIComponent(code)}`) }
+  joinInvite(code: string) { return this.req<Guild>('POST', `/api/invites/${encodeURIComponent(code)}`) }
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')
