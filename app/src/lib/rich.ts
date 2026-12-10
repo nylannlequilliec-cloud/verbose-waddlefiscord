@@ -54,3 +54,33 @@ export function splitMentions(text: string, known: (u: string) => boolean): { at
   if (last < text.length) out.push({ at: false, t: text.slice(last) })
   return out
 }
+
+// ---------- Découpage d'un message pour l'affichage (liens + mentions), mis en cache
+
+export type Part = { kind: 'link' | 'at' | 'txt'; t: string; self?: boolean }
+/** Liens http(s) : la ponctuation finale (point, virgule, parenthèse fermante…) reste en dehors du lien. */
+export const URL_RE = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g
+const MAX = 4000
+const cache = new Map<string, { known: Set<string>; me: string; parts: Part[] | null }>()
+
+/**
+ * Morceaux à afficher pour un message, ou `null` s'il n'y a ni lien ni mention (texte brut, le cas courant).
+ * `key` = id + date de modification : un message modifié est redécoupé, les autres jamais.
+ */
+export function messageParts(key: string, text: string, known: Set<string>, me = ''): Part[] | null {
+  const hit = cache.get(key)
+  if (hit && hit.known === known && hit.me === me) return hit.parts
+  let parts: Part[] | null = null
+  if (text.includes('://') || text.includes('@')) {
+    const out: Part[] = []
+    text.split(URL_RE).forEach((p, i) => {
+      if (i % 2 === 1) { out.push({ kind: 'link', t: p }); return }
+      if (!p) return
+      for (const s of splitMentions(p, (u) => known.has(u))) out.push({ kind: s.at ? 'at' : 'txt', t: s.t, self: s.at && s.t.slice(1).toLowerCase() === me })
+    })
+    if (out.some((p) => p.kind !== 'txt')) parts = out
+  }
+  if (cache.size > MAX) cache.delete(cache.keys().next().value!)
+  cache.set(key, { known, me, parts })
+  return parts
+}
