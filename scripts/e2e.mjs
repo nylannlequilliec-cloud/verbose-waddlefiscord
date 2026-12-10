@@ -447,6 +447,118 @@ const leak = dWs.events.filter((e) => (e.type === 'user_updated' && e.user.id !=
 assert(leak.length === 0, `ni user_updated ni présence des autres pour un inconnu (${JSON.stringify(leak)})`)
 watcher.sock.close()
 
+// Fichiers envoyés : stockés par le serveur, servis sans connexion avec le bon type
+const e = (await call('POST', '/api/register', { username: 'solo' + rnd, password: 'motdepasse5', invite: INVITE })).body
+assert(e?.token, 'un compte isolé (aucun contact) créé')
+async function upload(token, bytes, type, name, extra = {}) {
+  const r = await fetch(BASE + '/api/uploads', {
+    method: 'POST',
+    headers: { 'Content-Type': type, 'X-Filename': encodeURIComponent(name), ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra },
+    body: bytes,
+  })
+  return { status: r.status, body: await r.json().catch(() => null) }
+}
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+assert((await upload(null, PNG, 'image/png', 'x.png')).status === 401, 'envoi de fichier sans connexion refusé')
+const up = await upload(a.token, PNG, 'text/plain', 'chat été.png', { 'X-Width': '1', 'X-Height': '1' })
+assert(up.status === 200 && up.body.mime === 'image/png' && up.body.size === PNG.length && up.body.width === 1, 'image envoyée : vrai type lu dans les octets')
+assert(up.body.filename === 'chat été.png' && up.body.url.startsWith(`/files/${up.body.id}/`), 'nom de fichier et URL relative')
+const fileRes = await fetch(BASE + up.body.url)
+const fileBytes = Buffer.from(await fileRes.arrayBuffer())
+assert(fileRes.status === 200 && fileRes.headers.get('content-type') === 'image/png' && fileBytes.equals(PNG), 'fichier servi sans connexion, type image/png')
+assert(fileRes.headers.get('x-content-type-options') === 'nosniff' && /^inline/.test(fileRes.headers.get('content-disposition')), 'nosniff et affichage en ligne')
+assert(/immutable/.test(fileRes.headers.get('cache-control')) && /sandbox/.test(fileRes.headers.get('content-security-policy')), 'cache long et CSP restrictive')
+const ranged = await fetch(BASE + up.body.url, { headers: { Range: 'bytes=0-3' } })
+assert(ranged.status === 206 && (await ranged.arrayBuffer()).byteLength === 4, 'lecture partielle (Range) pour les vidéos')
+assert((await fetch(BASE + `/files/${crypto.randomUUID()}/x.png`)).status === 404, 'fichier inconnu : 404')
+const svg = await upload(a.token, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'image/svg+xml', 'piège.svg')
+assert(svg.status === 200, 'SVG accepté comme fichier')
+const svgRes = await fetch(BASE + svg.body.url)
+assert(/^attachment/.test(svgRes.headers.get('content-disposition')) && svgRes.headers.get('content-type') === 'application/octet-stream', 'SVG servi en téléchargement, jamais affiché')
+
+// Messages avec pièces jointes
+events.length = 0
+const withFile = await call('POST', `/api/conversations/${dm.id}/messages`, { content: '', attachment_ids: [up.body.id, svg.body.id] }, a.token)
+assert(withFile.status === 200 && withFile.body.content === '' && withFile.body.attachments.length === 2, 'message sans texte avec deux pièces jointes')
+assert(withFile.body.attachments[0].id === up.body.id && withFile.body.attachments[0].url === up.body.url, 'pièces jointes dans l\'ordre, avec leur URL')
+await sleep(300)
+assert(events.some((ev) => ev.type === 'message_created' && ev.message.attachments?.length === 2), 'message_created contient les pièces jointes')
+assert((await call('POST', `/api/conversations/${dm.id}/messages`, { content: 'encore', attachment_ids: [up.body.id] }, a.token)).status === 400, 'une pièce jointe ne sert qu\'une fois')
+const foreign = await upload(e.token, PNG, 'image/png', 'autre.png')
+assert((await call('POST', `/api/conversations/${dm.id}/messages`, { content: 'vol', attachment_ids: [foreign.body.id] }, a.token)).status === 400, 'impossible de joindre le fichier de quelqu\'un d\'autre')
+assert((await call('POST', `/api/conversations/${dm.id}/messages`, { content: '' }, a.token)).status === 400, 'message vide sans pièce jointe refusé')
+const filesHist = (await call('GET', `/api/conversations/${dm.id}/messages`, null, b.token)).body
+assert(filesHist.find((m) => m.id === withFile.body.id)?.attachments.length === 2, 'historique : pièces jointes présentes')
+const lastMsg = (await call('GET', '/api/conversations', null, b.token)).body.find((c) => c.id === dm.id).last_message
+assert(lastMsg.id === withFile.body.id && lastMsg.attachments.length === 2, 'dernier message de la discussion : pièces jointes présentes')
+assert((await call('DELETE', `/api/messages/${withFile.body.id}`, null, a.token)).status === 204, 'message avec pièces jointes supprimé')
+assert((await fetch(BASE + up.body.url)).status === 404, 'ses fichiers ne sont plus servis')
+
+// Aperçus de liens et proxy d'images : adresses internes refusées
+const unf = (u, t = a.token) => call('GET', '/api/unfurl?url=' + encodeURIComponent(u), null, t)
+assert((await unf('http://127.0.0.1:8080/')).status === 400, 'aperçu : 127.0.0.1 refusé')
+assert((await unf('http://169.254.169.254/latest/meta-data/')).status === 400, 'aperçu : métadonnées cloud refusées')
+assert((await unf('http://[::1]/')).status === 400 && (await unf('http://2130706433/')).status === 400, 'aperçu : ::1 et IP décimale refusées')
+assert((await unf('file:///etc/passwd')).status === 400 && (await unf('http://localhost/')).status === 400, 'aperçu : file:// et localhost refusés')
+assert((await unf('https://example.com/', null)).status === 401, 'aperçu : connexion requise')
+assert((await call('GET', '/api/proxy?url=' + encodeURIComponent('https://example.com/a.png'))).status === 401, 'proxy : ni signature ni connexion → refusé')
+assert((await call('GET', '/api/proxy?url=' + encodeURIComponent('https://example.com/a.png') + '&sig=' + '0'.repeat(32))).status === 401, 'proxy : fausse signature refusée')
+assert((await call('GET', '/api/proxy?url=' + encodeURIComponent('http://10.0.0.1/a.png'), null, a.token)).status === 400, 'proxy : adresse interne refusée')
+const gifs = await call('GET', '/api/gifs/trending', null, a.token)
+assert(gifs.status === 503 ? /GIF/.test(gifs.body.error) : gifs.status !== 401, `GIF : ${gifs.status === 503 ? 'non configurés (503)' : 'configurés'}`)
+
+// Profils : modification partielle, validation, visibilité
+const prof = await call('PATCH', '/api/me/profile', { bio: 'Salut !\nJ\'aime les chats', pronouns: 'elle', accent: '#FF8800', deco: 'stars', banner: { kind: 'gradient', colors: ['#112233', '#abc'], angle: 90 } }, a.token)
+assert(prof.status === 200 && prof.body.bio === 'Salut !\nJ\'aime les chats' && prof.body.accent === '#ff8800' && prof.body.banner.colors.length === 2, 'profil modifié')
+assert(prof.body.display_name === 'Léa' && prof.body.status === 'online', 'champs non envoyés inchangés')
+assert((await call('PATCH', '/api/me/profile', { accent: 'orange' }, a.token)).status === 400, 'couleur invalide refusée')
+assert((await call('PATCH', '/api/me/profile', { bio: 'x'.repeat(191) }, a.token)).status === 400, 'bio trop longue refusée')
+const unknown = await call('PATCH', '/api/me/profile', { couleur: 1 }, a.token)
+assert(unknown.status === 400 && /couleur/.test(unknown.body.error), 'champ inconnu refusé proprement')
+assert((await call('PATCH', '/api/me/profile', { custom_deco_code: 'x'.repeat(8193) }, a.token)).status === 400, 'code personnalisé limité à 8 Ko')
+const av = await upload(a.token, PNG, 'image/png', 'avatar.png')
+const svg2 = await upload(a.token, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/svg+xml', 'a.svg')
+assert((await call('PATCH', '/api/me/profile', { avatar_id: svg2.body.id }, a.token)).status === 400, 'un SVG ne peut pas être un avatar')
+assert((await call('PATCH', '/api/me/profile', { avatar_id: foreign.body.id }, a.token)).status === 400, 'l\'image d\'un autre ne peut pas être mon avatar')
+const withAv = await call('PATCH', '/api/me/profile', { avatar_id: av.body.id }, a.token)
+assert(withAv.status === 200 && withAv.body.avatar_url === `/files/${av.body.id}/avatar`, 'avatar défini')
+assert((await fetch(BASE + withAv.body.avatar_url)).headers.get('content-type') === 'image/png', 'avatar servi')
+assert((await call('POST', `/api/conversations/${dm.id}/messages`, { content: 'x', attachment_ids: [av.body.id] }, a.token)).status === 400, 'l\'avatar ne peut pas servir de pièce jointe')
+const seenByFriend = await call('GET', `/api/users/${a.user.id}/profile`, null, b.token)
+assert(seenByFriend.status === 200 && seenByFriend.body.pronouns === 'elle' && seenByFriend.body.deco === 'stars', 'un ami voit le profil')
+assert((await call('GET', `/api/users/${a.user.id}/profile`, null, e.token)).status === 404, 'un inconnu ne voit pas le profil (404)')
+assert((await call('GET', `/api/users/${e.user.id}/profile`, null, e.token)).status === 200, 'chacun voit son propre profil')
+const friendsB = (await call('GET', '/api/friends', null, b.token)).body.friends
+assert(friendsB.find((u) => u.id === a.user.id)?.avatar_url === withAv.body.avatar_url, 'la forme publique (amis) contient avatar_url')
+
+// Statut : invisible = hors ligne pour les autres, statut personnalisé qui expire
+const lea = await openWs(a.token)
+assert(lea.events[0]?.online.includes(b.user.id) && lea.events[0].statuses?.[b.user.id] === 'online', 'hello : statut des amis en ligne')
+lea.events.length = 0
+events.length = 0
+assert((await call('PATCH', '/api/me/profile', { status: 'invisible' }, b.token)).status === 200, 'Hugo passe invisible')
+await sleep(300)
+assert(lea.events.some((ev) => ev.type === 'presence' && ev.user_id === b.user.id && ev.online === false && ev.status === 'offline'), 'Léa voit Hugo hors ligne')
+assert(events.some((ev) => ev.type === 'user_updated' && ev.user.id === b.user.id && ev.user.status === 'invisible'), 'Hugo reçoit encore tout, et voit son vrai statut')
+assert((await call('GET', `/api/users/${b.user.id}/profile`, null, a.token)).body.status === 'offline', 'profil : invisible apparaît hors ligne')
+assert((await call('GET', '/api/me', null, b.token)).body.status === 'invisible', '/api/me : son vrai statut')
+const lea2 = await openWs(a.token)
+assert(!lea2.events[0]?.online.includes(b.user.id), 'hello : un invisible n\'est pas en ligne')
+lea2.sock.close()
+lea.events.length = 0
+await call('PATCH', '/api/me/profile', { status: 'dnd' }, b.token)
+await sleep(300)
+assert(lea.events.some((ev) => ev.type === 'presence' && ev.user_id === b.user.id && ev.online && ev.status === 'dnd'), 'Hugo revient en « ne pas déranger »')
+const soon = new Date(Date.now() + 1500).toISOString()
+await call('PATCH', '/api/me/profile', { custom_status: { text: 'En pause', emoji: '☕', expires_at: soon } }, b.token)
+await sleep(300)
+assert(lea.events.some((ev) => ev.type === 'presence' && ev.custom_status?.text === 'En pause'), 'statut personnalisé envoyé en temps réel')
+assert((await call('GET', `/api/users/${b.user.id}/profile`, null, a.token)).body.custom_status?.emoji === '☕', 'statut personnalisé visible')
+await sleep(1500)
+assert((await call('GET', `/api/users/${b.user.id}/profile`, null, a.token)).body.custom_status === null, 'statut personnalisé expiré : null')
+await call('PATCH', '/api/me/profile', { status: 'online', custom_status: null }, b.token)
+lea.sock.close()
+
 // Déconnexion partout : la WebSocket est fermée avec 4001
 await call('POST', '/api/logout-all', null, d.token)
 const dCut = await closedWithin(dWs)

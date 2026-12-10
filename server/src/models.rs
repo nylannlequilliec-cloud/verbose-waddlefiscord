@@ -2,11 +2,101 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+/// Colonnes d'un `User` (table `users` aliasée `u`).
+pub const USER_COLS: &str = "u.id, u.username, u.display_name, u.avatar_id, u.accent, u.status, \
+     u.custom_status_text, u.custom_status_emoji, u.custom_status_expires_at";
+
+/// Une personne telle que les autres la voient. JSON : {id, username, display_name, avatar_url,
+/// accent, status, custom_status}. Un statut « invisible » apparaît « offline » aux autres.
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub struct User {
     pub id: Uuid,
     pub username: String,
     pub display_name: String,
+    #[sqlx(default)]
+    pub avatar_id: Option<Uuid>,
+    #[sqlx(default)]
+    pub accent: Option<String>,
+    /// Statut choisi : online | idle | dnd | invisible.
+    #[sqlx(default)]
+    pub status: Option<String>,
+    #[sqlx(default)]
+    pub custom_status_text: Option<String>,
+    #[sqlx(default)]
+    pub custom_status_emoji: Option<String>,
+    #[sqlx(default)]
+    pub custom_status_expires_at: Option<DateTime<Utc>>,
+    /// Vue de la personne elle-même : son vrai statut (« invisible » compris).
+    #[sqlx(skip)]
+    pub self_view: bool,
+}
+
+/// Statut personnalisé (null s'il a expiré).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CustomStatus {
+    pub text: Option<String>,
+    pub emoji: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl CustomStatus {
+    pub fn new(text: Option<String>, emoji: Option<String>, expires_at: Option<DateTime<Utc>>) -> Option<Self> {
+        if text.is_none() && emoji.is_none() {
+            return None;
+        }
+        Some(CustomStatus { text, emoji, expires_at })
+    }
+
+    pub fn live(&self) -> bool {
+        self.expires_at.map_or(true, |e| e > Utc::now())
+    }
+}
+
+impl User {
+    /// La même personne, vue par elle-même.
+    pub fn me(mut self) -> Self {
+        self.self_view = true;
+        self
+    }
+
+    pub fn raw_status(&self) -> &str {
+        self.status.as_deref().unwrap_or("online")
+    }
+
+    pub fn invisible(&self) -> bool {
+        self.raw_status() == "invisible"
+    }
+
+    /// Statut personnalisé enregistré, même expiré.
+    pub fn stored_custom_status(&self) -> Option<CustomStatus> {
+        CustomStatus::new(
+            self.custom_status_text.clone(),
+            self.custom_status_emoji.clone(),
+            self.custom_status_expires_at,
+        )
+    }
+
+    pub fn avatar_url(&self) -> Option<String> {
+        self.avatar_id.map(|id| format!("/files/{id}/avatar"))
+    }
+}
+
+impl Serialize for User {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let hidden = self.invisible() && !self.self_view;
+        let status = if hidden { "offline" } else { self.raw_status() };
+        let custom = if hidden { None } else { self.stored_custom_status().filter(CustomStatus::live) };
+        let mut st = s.serialize_struct("User", 7)?;
+        st.serialize_field("id", &self.id)?;
+        st.serialize_field("username", &self.username)?;
+        st.serialize_field("display_name", &self.display_name)?;
+        st.serialize_field("avatar_url", &self.avatar_url())?;
+        st.serialize_field("accent", &self.accent)?;
+        st.serialize_field("status", status)?;
+        st.serialize_field("custom_status", &custom)?;
+        st.end()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -28,6 +118,25 @@ pub struct Message {
     /// Réactions groupées par emoji (remplies par `messages::hydrate`).
     #[sqlx(skip)]
     pub reactions: Vec<ReactionGroup>,
+    /// Pièces jointes, dans l'ordre d'envoi (remplies par `messages::hydrate`).
+    #[sqlx(skip)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// Fichier envoyé. `url` est relative au serveur : /files/{id}/{nom}.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Attachment {
+    pub id: Uuid,
+    #[sqlx(skip)]
+    pub url: String,
+    pub filename: String,
+    pub mime: String,
+    pub size: i64,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub message_id: Option<Uuid>,
 }
 
 /// Aperçu du message cité dans une réponse (contenu tronqué à 120 caractères).
@@ -133,7 +242,12 @@ pub struct CreateConversationReq {
 
 #[derive(Deserialize)]
 pub struct SendMessageReq {
+    /// Peut être vide s'il y a des pièces jointes.
+    #[serde(default)]
     pub content: String,
+    /// Fichiers envoyés par moi (POST /api/uploads), 10 au plus, jamais encore utilisés.
+    #[serde(default)]
+    pub attachment_ids: Vec<Uuid>,
     /// Répondre à un message de la même discussion.
     #[serde(default)]
     pub reply_to_id: Option<Uuid>,
@@ -149,14 +263,16 @@ pub struct HistoryQuery {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent<'a> {
-    Hello { user: &'a User, online: Vec<Uuid> },
+    /// `statuses` : statut (online | idle | dnd) de chaque personne de `online`.
+    Hello { user: &'a User, online: Vec<Uuid>, statuses: std::collections::HashMap<Uuid, String> },
     MessageCreated { message: &'a Message },
     /// Message modifié ou réactions changées : message complet.
     MessageUpdated { message: &'a Message },
     MessageDeleted { conversation_id: Uuid, message_id: Uuid },
     ConversationCreated { conversation: &'a Conversation },
     Typing { conversation_id: Uuid, user_id: Uuid },
-    Presence { user_id: Uuid, online: bool },
+    /// status : online | idle | dnd | offline (une personne invisible apparaît offline).
+    Presence { user_id: Uuid, online: bool, status: &'a str, custom_status: Option<&'a CustomStatus> },
     UserUpdated { user: &'a User },
     FriendsChanged,
     ConversationRemoved { conversation_id: Uuid },

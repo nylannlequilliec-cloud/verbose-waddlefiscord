@@ -20,6 +20,12 @@ services:
       LIVEKIT_HTTP_URL: http://livekit:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      # Fichiers envoyés (images, GIF, vidéos, fichiers) : sur le disque du VPS, volume « uploads ».
+      FISCORD_UPLOAD_DIR: /data/uploads
+      FISCORD_MAX_UPLOAD_MB: ${FISCORD_MAX_UPLOAD_MB:-50}
+      # Recherche de GIF (Klipy, gratuit : https://klipy.com/docs). Vide = GIF désactivés.
+      KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+    volumes: [uploads:/data/uploads]
     depends_on: [postgres]
     labels:
       - traefik.enable=true
@@ -62,3 +68,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

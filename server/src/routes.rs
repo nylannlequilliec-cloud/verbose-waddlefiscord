@@ -41,6 +41,10 @@ pub fn router() -> Router<AppState> {
         .merge(crate::guilds::router())
         .merge(crate::messages::router())
         .merge(crate::voice::router())
+        .merge(crate::uploads::router())
+        .merge(crate::unfurl::router())
+        .merge(crate::gifs::router())
+        .merge(crate::profiles::router())
 }
 
 pub fn ev(e: &ServerEvent) -> String {
@@ -58,7 +62,7 @@ fn valid_username(u: &str) -> bool {
 }
 
 pub async fn get_user(state: &AppState, id: Uuid) -> AppResult<User> {
-    sqlx::query_as::<_, User>("SELECT id, username, display_name FROM users WHERE id = $1")
+    sqlx::query_as::<_, User>(&format!("SELECT {USER_COLS} FROM users u WHERE u.id = $1"))
         .bind(id)
         .fetch_optional(&state.db)
         .await?
@@ -132,7 +136,7 @@ async fn register(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Json(AuthResp { token, user: get_user(&state, id).await? }))
+    Ok(Json(AuthResp { token, user: get_user(&state, id).await?.me() }))
 }
 
 async fn login(
@@ -161,7 +165,7 @@ async fn login(
         return Err(AppError::BadRequest("pseudo ou mot de passe incorrect".into()));
     }
     let token = create_session(&state, id).await?;
-    Ok(Json(AuthResp { token, user: get_user(&state, id).await? }))
+    Ok(Json(AuthResp { token, user: get_user(&state, id).await?.me() }))
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Json<serde_json::Value>> {
@@ -184,7 +188,7 @@ async fn logout_all(State(state): State<AppState>, AuthUser(uid): AuthUser) -> A
 }
 
 async fn me(State(state): State<AppState>, AuthUser(uid): AuthUser) -> AppResult<Json<User>> {
-    Ok(Json(get_user(&state, uid).await?))
+    Ok(Json(get_user(&state, uid).await?.me()))
 }
 
 async fn update_me(
@@ -201,11 +205,8 @@ async fn update_me(
         .bind(uid)
         .execute(&state.db)
         .await?;
-    let user = get_user(&state, uid).await?;
     // Seulement aux personnes qui me connaissent (amis, demandes en cours, groupes et serveurs communs).
-    let to = contacts_of(&state, uid, true).await?;
-    state.send_to_users(&to, &ev(&ServerEvent::UserUpdated { user: &user }));
-    Ok(Json(user))
+    Ok(Json(crate::profiles::announce(&state, uid).await?))
 }
 
 async fn change_password(
@@ -282,32 +283,48 @@ pub async fn contacts_of(state: &AppState, uid: Uuid, pending: bool) -> AppResul
 /// `a` et `others` viennent de devenir contacts (ami accepté, groupe ou serveur en commun) :
 /// chacun apprend tout de suite si l'autre est en ligne.
 pub fn share_presence(state: &AppState, a: Uuid, others: &[Uuid]) {
-    let a_online = state.is_online(a);
-    let a_ev = ev(&ServerEvent::Presence { user_id: a, online: true });
+    let a_online = state.visible_online(a);
+    let a_ev = presence_ev(state, a, true);
     for o in others.iter().copied().filter(|o| *o != a) {
         if a_online {
             state.send_to_user(o, &a_ev);
         }
-        if state.is_online(o) {
-            state.send_to_user(a, &ev(&ServerEvent::Presence { user_id: o, online: true }));
+        if state.visible_online(o) {
+            state.send_to_user(a, &presence_ev(state, o, true));
         }
     }
 }
 
+/// Événement `presence` {user_id, online, status, custom_status} de `u`, vu par les autres :
+/// hors ligne ou invisible → status « offline » ; statut personnalisé caché si invisible ou expiré.
+pub fn presence_ev(state: &AppState, u: Uuid, online: bool) -> String {
+    let (status, custom) = state.presence.get(&u).map(|p| p.clone()).unwrap_or_else(|| ("online".into(), None));
+    let invisible = status == "invisible";
+    let custom = custom.filter(|c| !invisible && c.live());
+    let status = if online && !invisible { status.as_str() } else { "offline" };
+    ev(&ServerEvent::Presence { user_id: u, online: online && !invisible, status, custom_status: custom.as_ref() })
+}
+
 async fn friends_of(state: &AppState, uid: Uuid) -> AppResult<Friends> {
-    let rows: Vec<(Uuid, String, String, bool, Uuid)> = sqlx::query_as(
-        "SELECT u.id, u.username, u.display_name, f.accepted, f.requested_by
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        user: User,
+        accepted: bool,
+        requested_by: Uuid,
+    }
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {USER_COLS}, f.accepted, f.requested_by
          FROM friendships f
          JOIN users u ON u.id = CASE WHEN f.user_low = $1 THEN f.user_high ELSE f.user_low END
          WHERE f.user_low = $1 OR f.user_high = $1
-         ORDER BY u.display_name",
-    )
+         ORDER BY u.display_name"
+    ))
     .bind(uid)
     .fetch_all(&state.db)
     .await?;
     let mut out = Friends { friends: vec![], incoming: vec![], outgoing: vec![] };
-    for (id, username, display_name, accepted, by) in rows {
-        let u = User { id, username, display_name };
+    for Row { user: u, accepted, requested_by: by } in rows {
         if accepted {
             out.friends.push(u)
         } else if by == uid {
@@ -327,12 +344,12 @@ async fn list_friends(State(state): State<AppState>, AuthUser(uid): AuthUser) ->
 /// (pour afficher les auteurs des messages des salons).
 async fn list_users(State(state): State<AppState>, AuthUser(uid): AuthUser) -> AppResult<Json<Vec<User>>> {
     let mut f = friends_of(&state, uid).await?.friends;
-    let co = sqlx::query_as::<_, User>(
-        "SELECT DISTINCT u.id, u.username, u.display_name FROM users u
+    let co = sqlx::query_as::<_, User>(&format!(
+        "SELECT DISTINCT {USER_COLS} FROM users u
          JOIN guild_members a ON a.user_id = u.id
          JOIN guild_members b ON b.guild_id = a.guild_id AND b.user_id = $1
-         WHERE u.id <> $1",
-    )
+         WHERE u.id <> $1"
+    ))
     .bind(uid)
     .fetch_all(&state.db)
     .await?;
@@ -341,7 +358,7 @@ async fn list_users(State(state): State<AppState>, AuthUser(uid): AuthUser) -> A
             f.push(u);
         }
     }
-    f.push(get_user(&state, uid).await?);
+    f.push(get_user(&state, uid).await?.me());
     Ok(Json(f))
 }
 
@@ -358,11 +375,11 @@ async fn search_users(
         return Err(AppError::TooMany);
     }
     let pattern = format!("{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let users = sqlx::query_as::<_, User>(
-        "SELECT id, username, display_name FROM users
-         WHERE id <> $1 AND (username LIKE $2 OR lower(display_name) LIKE $2)
-         ORDER BY username LIMIT 10",
-    )
+    let users = sqlx::query_as::<_, User>(&format!(
+        "SELECT {USER_COLS} FROM users u
+         WHERE u.id <> $1 AND (u.username LIKE $2 OR lower(u.display_name) LIKE $2)
+         ORDER BY u.username LIMIT 10"
+    ))
     .bind(uid)
     .bind(&pattern)
     .fetch_all(&state.db)
@@ -518,25 +535,34 @@ pub async fn load_conversations(state: &AppState, ids: &[Uuid], viewer: Option<U
             .bind(ids)
             .fetch_all(&state.db)
             .await?;
-    let rows: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
-        "SELECT m.conversation_id, u.id, u.username, u.display_name FROM conversation_members m
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        conversation_id: Uuid,
+        #[sqlx(flatten)]
+        user: User,
+    }
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT m.conversation_id, {USER_COLS} FROM conversation_members m
          JOIN users u ON u.id = m.user_id
-         WHERE m.conversation_id = ANY($1) ORDER BY m.joined_at",
-    )
+         WHERE m.conversation_id = ANY($1) ORDER BY m.joined_at"
+    ))
     .bind(ids)
     .fetch_all(&state.db)
     .await?;
     let mut members: HashMap<Uuid, Vec<User>> = HashMap::new();
-    for (conv, id, username, display_name) in rows {
-        members.entry(conv).or_default().push(User { id, username, display_name });
+    for r in rows {
+        let self_view = viewer == Some(r.user.id);
+        members.entry(r.conversation_id).or_default().push(User { self_view, ..r.user });
     }
-    let mut last: HashMap<Uuid, Message> = sqlx::query_as::<_, Message>(
+    let mut last_msgs = sqlx::query_as::<_, Message>(
         "SELECT DISTINCT ON (conversation_id) id, conversation_id, author_id, content, created_at FROM messages
          WHERE conversation_id = ANY($1) ORDER BY conversation_id, created_at DESC, id DESC",
     )
     .bind(ids)
     .fetch_all(&state.db)
-    .await?
+    .await?;
+    crate::uploads::hydrate_attachments(state, &mut last_msgs).await?;
+    let mut last: HashMap<Uuid, Message> = last_msgs
     .into_iter()
     .map(|m| (m.conversation_id, m))
     .collect();
@@ -826,7 +852,21 @@ async fn send_message(
     if !state.limiter.check(&format!("msg:{uid}"), 30, Duration::from_secs(10)) {
         return Err(AppError::TooMany);
     }
-    let content = crate::messages::check_content(&req.content)?;
+    let mut attachments: Vec<Uuid> = Vec::with_capacity(req.attachment_ids.len());
+    for a in &req.attachment_ids {
+        if !attachments.contains(a) {
+            attachments.push(*a);
+        }
+    }
+    if attachments.len() > crate::uploads::MAX_ATTACHMENTS {
+        return Err(AppError::BadRequest(format!("{} pièces jointes maximum", crate::uploads::MAX_ATTACHMENTS)));
+    }
+    // Avec des pièces jointes, le texte peut être vide.
+    let content = if !attachments.is_empty() && is_blank(&clean(&req.content)) {
+        String::new()
+    } else {
+        crate::messages::check_content(&req.content)?
+    };
     if !is_member(&state, conv, uid).await? {
         return Err(AppError::Forbidden);
     }
@@ -840,6 +880,7 @@ async fn send_message(
             return Err(AppError::BadRequest("le message cité est introuvable dans cette discussion".into()));
         }
     }
+    let mut tx = state.db.begin().await?;
     let mut msg = sqlx::query_as::<_, Message>(&format!(
         "INSERT INTO messages (id, conversation_id, author_id, content, reply_to_id) VALUES ($1, $2, $3, $4, $5)
          RETURNING {}",
@@ -850,9 +891,13 @@ async fn send_message(
     .bind(uid)
     .bind(&content)
     .bind(req.reply_to_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
-    if msg.reply_to_id.is_some() {
+    if !attachments.is_empty() {
+        crate::uploads::attach(&mut tx, uid, msg.id, &attachments).await?;
+    }
+    tx.commit().await?;
+    if msg.reply_to_id.is_some() || !attachments.is_empty() {
         crate::messages::hydrate(&state, std::slice::from_mut(&mut msg)).await?;
     }
     // Envoyer un message = avoir lu la discussion.

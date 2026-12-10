@@ -6,10 +6,11 @@ edition = "2021"
 [dependencies]
 axum = { version = "0.8", features = ["ws", "macros"] }
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
+tower = { version = "0.5", features = ["util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 argon2 = "0.5"
@@ -27,3 +28,7 @@ hmac = "0.12"
 # Appels HTTP vers LiveKit (RemoveParticipant, DeleteRoom) : rustls + ring, pas d'OpenSSL.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Fichiers envoyés : vrai type lu dans les premiers octets (pas l'extension ni l'en-tête du client).
+infer = { version = "0.22", default-features = false }
+# Aperçus de liens : adresses analysées comme le navigateur (hôtes IP, IDN…).
+url = "2"

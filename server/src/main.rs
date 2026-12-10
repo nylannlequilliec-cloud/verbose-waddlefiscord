@@ -2,12 +2,16 @@ mod admin;
 mod auth;
 mod error;
 mod gateway;
+mod gifs;
 mod guilds;
 mod messages;
 mod models;
+mod profiles;
 mod ratelimit;
 mod routes;
 mod state;
+mod unfurl;
+mod uploads;
 mod voice;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -81,6 +85,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    // Fichiers envoyés : FISCORD_UPLOAD_DIR (./uploads par défaut), FISCORD_MAX_UPLOAD_MB (50 par défaut).
+    let upload_dir = std::path::PathBuf::from(std::env::var("FISCORD_UPLOAD_DIR").unwrap_or_else(|_| "./uploads".into()));
+    std::fs::create_dir_all(&upload_dir)?;
+    let max_mb: u64 = std::env::var("FISCORD_MAX_UPLOAD_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 2048);
+    // Clé de signature des URL du proxy d'images : FISCORD_MEDIA_SECRET, sinon tirée au hasard
+    // une fois pour toutes et gardée en base (les URL restent valables après un redémarrage).
+    let secret = match std::env::var("FISCORD_MEDIA_SECRET") {
+        Ok(s) if s.len() >= 32 => s,
+        _ => {
+            sqlx::query("INSERT INTO server_settings (key, value) VALUES ('media_secret', $1) ON CONFLICT DO NOTHING")
+                .bind(auth::new_token())
+                .execute(&db)
+                .await?;
+            sqlx::query_scalar("SELECT value FROM server_settings WHERE key = 'media_secret'").fetch_one(&db).await?
+        }
+    };
+    let klipy_key = std::env::var("KLIPY_API_KEY").ok().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+    if klipy_key.is_none() {
+        tracing::warn!("KLIPY_API_KEY absent : recherche de GIF désactivée");
+    }
+    tracing::info!("fichiers dans {} ({max_mb} Mo max)", upload_dir.display());
+    let media = Arc::new(state::Media::new(upload_dir, max_mb * 1024 * 1024, secret.into_bytes(), klipy_key));
+
     let state = AppState {
         db,
         limiter,
@@ -88,7 +115,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conns: Arc::new(Default::default()),
         voice: Arc::new(Default::default()),
         livekit,
+        media,
+        presence: Arc::new(Default::default()),
     };
+    {
+        // Ménage des fichiers : toutes les heures (et au démarrage).
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = uploads::sweep(&st).await {
+                    tracing::warn!("ménage des fichiers : {e:?}");
+                }
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+        });
+    }
 
     let app = routes::router()
         .route("/ws", get(gateway::ws_handler))

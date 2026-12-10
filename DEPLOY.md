@@ -94,3 +94,18 @@ même si un PC perd le réseau alors que le téléphone reste ouvert. Le serveur
 (`LIVEKIT_HTTP_URL=http://livekit:7880`, en interne) pour sortir d'un appel une personne expulsée, ou tout le monde
 quand un salon vocal ou un serveur est supprimé. Sans `LIVEKIT_HTTP_URL`, l'adresse est déduite de `LIVEKIT_URL`
 (`wss://` devient `https://`).
+
+## Fichiers, aperçus de liens, GIF
+
+- **Fichiers envoyés** (images, GIF, vidéos, fichiers) : sur le disque du VPS, dans le volume Docker `uploads`
+  (`/data/uploads` dans le conteneur, réglable avec `FISCORD_UPLOAD_DIR`). 50 Mo maximum par fichier
+  (`FISCORD_MAX_UPLOAD_MB` dans `.env`). Ils sont servis à `/files/<id>/<nom>` sans connexion : l'id aléatoire
+  (128 bits) est le secret du lien, comme sur Discord. Les fichiers des messages supprimés sont effacés ;
+  ceux qui n'ont jamais été envoyés dans un message sont effacés au bout de 24 h.
+  Sauvegarde : `docker run --rm -v <projet>_uploads:/d -v $PWD:/b debian tar czf /b/uploads.tgz -C /d .`
+- **Aperçus de liens et images des aperçus** : le serveur va chercher les pages lui-même (adresses internes refusées),
+  l'app ne contacte jamais les sites tiers. Rien à configurer. Option : `FISCORD_MEDIA_SECRET` (32 caractères ou plus)
+  pour choisir la clé qui signe les liens du proxy d'images (sinon elle est tirée au hasard et gardée en base).
+- **GIF** : créer une clé gratuite sur https://klipy.com/docs, puis mettre `KLIPY_API_KEY=...` dans `.env`
+  et relancer (`docker compose -f deploy/hostinger-compose.yml up -d`). Sans clé, l'app affiche
+  « Les GIF ne sont pas encore configurés sur ce serveur ».
