@@ -90,3 +90,43 @@ export function ringtone(volume = 0.12): () => void {
   const timer = setInterval(play, 2000)
   return () => { stop = true; clearInterval(timer) }
 }
+
+/**
+ * Tonalité de retour d'appel (côté appelant, en attendant qu'on décroche) : un « tuuu » doux
+ * toutes les 4 s, comme un téléphone qui sonne chez l'autre. Renvoie la fonction pour l'arrêter.
+ */
+export function ringback(volume = 0.05): () => void {
+  let stop = false
+  const nodes: OscillatorNode[] = []
+  const play = () => {
+    if (stop) return
+    try {
+      ctx ??= new AudioContext()
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+      const t = ctx.currentTime
+      const g = ctx.createGain()
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(volume, t + 0.08)
+      g.gain.setValueAtTime(volume, t + 1.1)
+      g.gain.linearRampToValueAtTime(0, t + 1.3)
+      g.connect(ctx.destination)
+      for (const f of [440, 480]) {
+        const o = ctx.createOscillator()
+        o.type = 'sine'
+        o.frequency.value = f
+        o.connect(g)
+        o.start(t)
+        o.stop(t + 1.35)
+        nodes.push(o)
+        o.onended = () => nodes.splice(nodes.indexOf(o), 1)
+      }
+    } catch { /* pas de son possible */ }
+  }
+  play()
+  const timer = setInterval(play, 4000)
+  return () => {
+    stop = true
+    clearInterval(timer)
+    for (const o of nodes.splice(0)) { try { o.stop() } catch { /* déjà fini */ } }
+  }
+}

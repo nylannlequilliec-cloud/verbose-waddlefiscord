@@ -1,14 +1,19 @@
 <script lang="ts" module>
+  import { desktop } from '../lib/desktop'
   /** Fenêtre Windows/Mac/Linux de l'app (pas Android, pas navigateur) : on dessine nos propres boutons. */
-  export const desktopApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !/Android|iPhone|iPad/i.test(navigator.userAgent)
+  export const desktopApp = desktop
 </script>
 
 <script lang="ts">
   // Boutons réduire / agrandir / fermer, au style Fiscord (la barre de titre de Windows est retirée).
+  // Le × demande la fermeture ; c'est le côté natif qui la change en « réduire dans la zone de
+  // notification » quand le réglage est allumé (Alt+F4 fait pareil).
   import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { app } from '../lib/store.svelte'
 
   const win = desktopApp ? getCurrentWindow() : null
   let max = $state(false)
+  const toTray = $derived(app.prefs.closeTray && app.trayOk)
   async function sync() { max = (await win?.isMaximized()) ?? false }
   $effect(() => {
     if (!win) return
@@ -30,7 +35,7 @@
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="2.5" width="9" height="9" rx="2.5" /></svg>
       {/if}
     </button>
-    <button class="x" onclick={() => win.close()} aria-label="Fermer" title="Fermer">
+    <button class="x" onclick={() => win.close()} aria-label={toTray ? 'Fermer (Fiscord reste dans la barre des tâches)' : 'Fermer'} title={toTray ? 'Fermer (Fiscord reste dans la zone de notification, à côté de l\'heure)' : 'Fermer'}>
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
     </button>
   </span>

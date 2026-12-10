@@ -1,8 +1,10 @@
 <script lang="ts">
   // Vue d'un appel en cours : participants (anneau vert quand ils parlent), partage d'écran,
-  // et les contrôles (micro + choix des appareils, casque, écran, quitter). Compacte pour laisser la place au chat.
-  import { app, canOpenMicSettings } from '../lib/store.svelte'
-  import { voice, canShareScreen, QUALITY, type Quality, type StreamInfo } from '../lib/voice.svelte'
+  // et les contrôles (micro + choix des appareils, casque, écran, quitter). Compacte pour laisser la place au chat :
+  // quand la hauteur visible est petite (clavier ouvert, téléphone en paysage), elle se réduit à une barre de 44 px.
+  // Clic droit (ou appui long) sur quelqu'un : son volume pour moi seul (0–200 %) et « Couper pour moi ».
+  import { app, canOpenMicSettings, keyName } from '../lib/store.svelte'
+  import { voice, canShareScreen, QUALITY, MAX_USER_VOL, type Quality, type StreamInfo } from '../lib/voice.svelte'
   import { devices, canPickOutput } from '../lib/devices.svelte'
   import { dismiss, floating } from '../lib/dismiss'
   import Icon from './Icon.svelte'
@@ -78,6 +80,58 @@
     devMenu = false
   }
   const name = (id: string) => app.user(id)?.display_name ?? '…'
+
+  // --- J'appelle et personne n'a décroché
+  const out = $derived(app.outgoing?.room === app.callConv ? app.outgoing : null)
+  const others = $derived(voice.tiles.filter((t) => !t.me))
+  const pttKey = $derived(app.prefs.pttName || keyName(app.prefs.pttKey))
+
+  // --- Barre compacte : hauteur visible (clavier compris) sous 520 px
+  let vh = $state(window.visualViewport?.height ?? window.innerHeight)
+  $effect(() => {
+    const vv = window.visualViewport
+    const fit = () => (vh = vv?.height ?? window.innerHeight)
+    ;(vv ?? window).addEventListener('resize', fit)
+    return () => (vv ?? window).removeEventListener('resize', fit)
+  })
+  const compact = $derived(vh < 520)
+
+  // --- Volume d'une personne (clic droit / appui long sur sa tuile)
+  let vm = $state<{ id: string; x: number; y: number } | null>(null)
+  let pressT: ReturnType<typeof setTimeout> | undefined
+  let pressAt: { x: number; y: number } | null = null
+  /** Un appui long vient d'ouvrir le menu : le « clic » qui suit ne doit rien faire d'autre. */
+  let swallowClick = false
+  function openVol(id: string, x: number, y: number) { vm = { id, x, y } }
+  function tileMenu(e: MouseEvent, id: string, me: boolean) {
+    if (me) return
+    e.preventDefault()
+    openVol(id, e.clientX, e.clientY)
+  }
+  function pressStart(e: PointerEvent, id: string, me: boolean) {
+    if (me || e.pointerType === 'mouse') return
+    clearTimeout(pressT)
+    pressAt = { x: e.clientX, y: e.clientY }
+    pressT = setTimeout(() => { swallowClick = true; navigator.vibrate?.(15); openVol(id, pressAt!.x, pressAt!.y) }, 480)
+  }
+  function pressMove(e: PointerEvent) {
+    if (pressAt && Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 10) pressEnd()
+  }
+  function pressEnd() { clearTimeout(pressT); pressAt = null }
+  const vol = $derived(vm ? app.userVolume(vm.id) : { v: 1, m: false })
+  /** Place le menu au point du clic, sans jamais sortir de l'écran (zoom de l'interface compris). */
+  function placeAt(node: HTMLElement, p: { x: number; y: number }) {
+    const place = (q: { x: number; y: number }) => {
+      const z = (node as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom || 1
+      const r = node.getBoundingClientRect()
+      const x = Math.max(8, Math.min(q.x, innerWidth - r.width - 8))
+      const y = q.y + r.height + 8 > innerHeight ? Math.max(8, q.y - r.height) : q.y
+      node.style.left = x / z + 'px'
+      node.style.top = y / z + 'px'
+    }
+    place(p)
+    return { update: place }
+  }
   const issueTitle = $derived(({ system: 'Micro bloqué par le système', denied: 'Micro refusé', none: 'Aucun micro', busy: 'Le micro ne démarre pas', other: 'Micro indisponible' })[voice.micIssue?.kind ?? 'other'])
   const issueHint = $derived(
     voice.micIssue?.kind === 'system' ? 'Autorise les applis à utiliser le micro dans les réglages, puis réessaie.'
@@ -91,6 +145,32 @@
 <!-- Échap sort aussi du mode « grand écran » de secours (quand le vrai plein écran est refusé). -->
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape' && big) big = false }} />
 
+{#snippet pttChip()}
+  {#if app.prefs.ptt}
+    <span class="ptt" class:on={app.pttHeld && app.mic} title="Appuyer pour parler : tiens {pttKey} enfoncé pour qu'on t'entende" aria-live="polite">
+      <span class="pd"></span>{app.pttHeld && app.mic ? 'On t\'entend' : 'PTT · ' + pttKey}
+    </span>
+  {/if}
+{/snippet}
+
+{#if compact}
+  <!-- Barre réduite : qui est là, et de quoi couper le micro ou raccrocher. Le chat garde la place. -->
+  <div class="callv bar" role="region" aria-label="Appel en cours">
+    <span class="live"></span>
+    <span class="who">
+      {#each voice.tiles as t (t.id)}
+        <span class="mini" class:talk={t.speaking && !t.muted} title={t.me ? 'Toi' : name(t.id)}><Avatar name={name(t.id)} seed={t.id} size={28} border={0} font={10} /></span>
+      {/each}
+      {#if out}<span class="ost">{out.state === 'ringing' ? 'Appel en cours…' : 'Personne n\'a répondu'}</span>
+      {:else if voice.state === 'reconnecting'}<span class="ost">Reconnexion…</span>
+      {:else if !voice.tiles.length}<span class="ost">Connexion…</span>{/if}
+    </span>
+    {@render pttChip()}
+    {#if voice.needsClick}<button class="cb snd" onclick={() => voice.unlock()} aria-label="Activer le son" title="Activer le son">Son</button>{/if}
+    <button class="cb sm" class:off={!app.mic} class:warn={!!voice.micIssue} onclick={() => app.toggleMic()} aria-pressed={!app.mic} aria-label="Couper le micro" title={voice.micIssue ? voice.micIssue.text : 'Micro'}><span class="sl"></span><Icon name="mic" size={18} /></button>
+    <button class="cb sm end" onclick={() => app.leaveCall()} aria-label="Quitter l'appel" title="Quitter l'appel"><Icon name="hangup" size={18} sw={2.2} /></button>
+  </div>
+{:else}
 <div class="callv" role="region" aria-label="Appel en cours">
   {#if shown}
     <div class="stage" class:big bind:this={stage}>
@@ -117,17 +197,29 @@
 
   <div class="tiles">
     {#each voice.tiles as t (t.id)}
-      <button class="tile" class:talk={t.speaking && !t.muted} class:on={shown?.id === t.id} disabled={!t.screen}
-        onclick={() => { focus = t.id; if (t.me) app.prefs.sharePreview = true }} title={t.screen ? (t.me ? 'Voir l\'aperçu de ton écran' : 'Voir son écran') : name(t.id)}>
+      {@const uv = t.me ? null : app.userVol[t.id]}
+      <button class="tile" class:talk={t.speaking && !t.muted && !uv?.m} class:on={shown?.id === t.id} class:open={vm?.id === t.id} aria-disabled={!t.screen && t.me}
+        onclick={() => { if (swallowClick) { swallowClick = false; return } if (t.screen) { focus = t.id; if (t.me) app.prefs.sharePreview = true } else if (!t.me) openVol(t.id, innerWidth / 2 - 120, innerHeight / 3) }}
+        oncontextmenu={(e) => tileMenu(e, t.id, t.me)}
+        onpointerdown={(e) => pressStart(e, t.id, t.me)} onpointermove={pressMove} onpointerup={pressEnd} onpointercancel={pressEnd} onpointerleave={pressEnd}
+        aria-haspopup={t.me ? undefined : 'menu'}
+        title={t.screen ? (t.me ? 'Voir l\'aperçu de ton écran' : 'Voir son écran (clic droit : son volume)') : t.me ? 'Toi' : name(t.id) + ' · clic droit ou appui long : son volume'}>
         <Avatar name={name(t.id)} seed={t.id} size={40} border={0} />
         <span class="tn">{t.me ? 'Toi' : name(t.id)}</span>
         {#if t.muted}<span class="tm" aria-label="micro coupé" title="Micro coupé"><Icon name="mic" size={12} /></span>{/if}
         {#if t.screen}<span class="ts" title="Partage son écran"><Icon name="screen" size={12} /></span>{/if}
+        {#if uv?.m}<span class="tv off" title="Coupé pour toi">✕</span>{:else if uv && uv.v !== 1}<span class="tv" title="Volume pour toi">{Math.round(uv.v * 100)}%</span>{/if}
       </button>
     {:else}
       <span class="wait">{voice.state === 'connecting' || app.joining ? 'Connexion à l\'appel…' : 'Personne pour l\'instant'}</span>
     {/each}
-    {#if voice.tiles.length === 1}<span class="wait">On attend les autres…</span>{/if}
+    {#if out}
+      <!-- J'appelle : tonalité et « Appel en cours… », puis « Personne n'a répondu » au bout de 30 s (on reste dans l'appel). -->
+      <span class="calling" class:missed={out.state === 'missed'} role="status">
+        {#if out.state === 'ringing'}<span class="waves" aria-hidden="true"><i></i><i></i><i></i></span><b>Appel en cours…</b>
+        {:else}<b>Personne n'a répondu</b><small>Tu peux attendre ici ou raccrocher.</small>{/if}
+      </span>
+    {:else if voice.tiles.length === 1}<span class="wait">On attend les autres…</span>{/if}
   </div>
 
   {#if voice.needsClick}
@@ -193,7 +285,25 @@
     {/if}
     <button class="cb end" onclick={() => app.leaveCall()} aria-label="Quitter l'appel" title="Quitter l'appel"><Icon name="hangup" sw={2.2} /></button>
   </div>
+  {#if app.prefs.ptt}<div class="pttrow">{@render pttChip()}</div>{/if}
 </div>
+{/if}
+
+{#if vm}
+  {@const vid = vm.id}
+  <div class="vmenu card flat" role="menu" aria-label="Volume de {name(vid)}" use:placeAt={{ x: vm.x, y: vm.y }} use:dismiss={{ open: true, close: () => (vm = null) }}>
+    <span class="vh"><Avatar name={name(vid)} seed={vid} size={26} border={0} font={10} /><b>{name(vid)}</b></span>
+    <label class="vrow" for="uvol">
+      <span>Volume pour toi <b>{vol.m ? 'coupé' : Math.round(vol.v * 100) + ' %'}</b></span>
+      <input id="uvol" type="range" min="0" max={MAX_USER_VOL * 100} step="5" value={Math.round(vol.v * 100)} disabled={vol.m}
+        style="--p:{(vol.v / MAX_USER_VOL) * 100}%" oninput={(e) => app.setUserVolume(vid, parseInt(e.currentTarget.value) / 100)}>
+    </label>
+    <button class="vi" role="menuitemcheckbox" aria-checked={vol.m} onclick={() => app.setUserVolume(vid, vol.v, !vol.m)}>
+      <span class="sw" class:on={vol.m} aria-hidden="true"></span>Couper pour moi
+    </button>
+    {#if vol.v !== 1 && !vol.m}<button class="vi lnk" role="menuitem" onclick={() => app.setUserVolume(vid, 1)}>Remettre à 100 %</button>{/if}
+  </div>
+{/if}
 
 <style>
   .callv{display:flex;flex-direction:column;gap:10px;padding:12px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,rgba(61,220,132,.07),transparent);flex-shrink:0;max-height:62%;overflow-y:auto}
@@ -205,8 +315,13 @@
   .sbtn{position:absolute;right:8px;bottom:8px;min-width:36px;height:36px;border:0;border-radius:10px;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:18px}
   .sbtn.hide{right:50px;font:600 12px Inter,sans-serif;padding:0 10px}
   .mine{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;border-radius:14px;background:var(--surface2);border:1px solid var(--border);animation:up calc(.35s*var(--spd)) var(--ease) backwards;flex-wrap:wrap}
-  .mine .dot{width:10px;height:10px;border-radius:50%;background:var(--accent);flex-shrink:0;animation:shr 1.4s infinite}
-  @keyframes shr{0%,100%{box-shadow:0 0 0 0 rgba(255,107,74,.6)}60%{box-shadow:0 0 0 7px rgba(255,107,74,0)}}
+  .mine .dot{position:relative;width:10px;height:10px;border-radius:50%;background:var(--accent);flex-shrink:0}
+  /* Pulsations en transform/opacity d'un pseudo-élément (pas de box-shadow redessiné à chaque image). */
+  .mine .dot::after{content:'';position:absolute;inset:0;border-radius:50%;background:var(--accent);animation:shr 1.4s ease-out infinite}
+  @keyframes shr{from{transform:scale(1);opacity:.6}to{transform:scale(2.4);opacity:0}}
+  .callv :global(.live){animation:none;position:relative}
+  .callv :global(.live)::after{content:'';position:absolute;inset:0;border-radius:50%;background:#3ddc84;animation:shr 1.4s ease-out infinite}
+  :global(:root.idle) .callv *,:global(:root.idle) .callv *::after{animation-play-state:paused}
   .mt{flex:1;min-width:150px;font-size:13px;display:flex;flex-direction:column}
   .mt small{color:var(--muted);font:11px 'JetBrains Mono',monospace;margin-top:2px}
   .lnk{border:0;background:transparent;color:var(--muted);font:600 12px Inter,sans-serif;cursor:pointer;padding:6px;border-radius:8px}
@@ -214,7 +329,8 @@
   .btn.stop{height:34px;padding:0 14px;background:var(--accent);color:var(--on-accent)}
   .tiles{display:flex;gap:10px;overflow-x:auto;align-items:center;padding:2px}
   .tile{all:unset;position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:84px;padding:10px 8px 8px;border-radius:14px;background:var(--surface2);border:2px solid transparent;transition:border-color .15s,box-shadow .15s}
-  .tile:not(:disabled){cursor:pointer}
+  .tile{cursor:pointer;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  .tile[aria-disabled=true]{cursor:default}
   .tile.on{border-color:var(--accent)}
   .tile.talk{border-color:#3ddc84;box-shadow:0 0 0 3px rgba(61,220,132,.25)}
   .tn{font-size:12px;font-weight:600;max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -222,6 +338,44 @@
   .tm{right:6px;background:#7a2e31;color:#fff}
   .ts{left:6px;background:var(--accent);color:var(--on-accent)}
   .wait{font-size:13px;color:var(--muted);padding:0 6px}
+  .tile.open{border-color:var(--accent)}
+  .tv{position:absolute;left:50%;top:-6px;transform:translateX(-50%);padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);font:600 10px 'JetBrains Mono',monospace;color:var(--text)}
+  .tv.off{color:#fff;background:#7a2e31;border-color:#7a2e31}
+  .calling{display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:14px;background:var(--surface2);font-size:13px;animation:up calc(.45s*var(--spd)) var(--ease) backwards}
+  .calling small{color:var(--muted)}
+  .calling.missed{flex-direction:column;align-items:flex-start;gap:0}
+  .waves{position:relative;width:22px;height:22px;flex-shrink:0}
+  .waves i{position:absolute;inset:0;border-radius:50%;border:2px solid var(--accent);animation:wave 2.4s ease-out infinite;opacity:0}
+  .waves i:nth-child(2){animation-delay:.8s}
+  .waves i:nth-child(3){animation-delay:1.6s}
+  @keyframes wave{from{transform:scale(.3);opacity:.9}to{transform:scale(1.6);opacity:0}}
+  .pttrow{display:flex;justify-content:center}
+  .ptt{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--surface2);color:var(--muted);font:700 11px Inter,sans-serif;letter-spacing:.04em;white-space:nowrap;transition:background calc(.2s*var(--spd)) var(--ease),color .2s,transform calc(.2s*var(--spd)) var(--ease)}
+  .ptt .pd{width:8px;height:8px;border-radius:50%;background:currentColor;opacity:.5}
+  .ptt.on{background:#2f9e5c;color:#fff;transform:scale(1.06)}
+  .ptt.on .pd{opacity:1}
+  /* Barre compacte (clavier ouvert, paysage) */
+  .callv.bar{flex-direction:row;align-items:center;gap:8px;height:44px;padding:0 8px 0 12px;max-height:none;overflow:hidden;animation:up calc(.35s*var(--spd)) var(--ease) backwards}
+  .who{flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow:hidden}
+  .mini{border-radius:50%;display:grid;box-shadow:0 0 0 2px transparent;transition:box-shadow .15s}
+  .mini.talk{box-shadow:0 0 0 2px #3ddc84}
+  .ost{font-size:12px;color:var(--muted);margin-left:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar .cb.sm{flex:0 0 40px;height:34px;border-radius:10px}
+  .bar .cb.end{margin-left:0}
+  .bar .cb.warn:not(.off){outline:2px solid var(--accent)}
+  .bar .cb.snd{flex:0 0 auto;padding:0 10px;height:34px;border-radius:10px;font:600 12px Inter,sans-serif;background:var(--accent);color:var(--on-accent)}
+  /* Menu du volume d'une personne */
+  .vmenu{position:fixed;z-index:40;width:240px;display:flex;flex-direction:column;gap:4px;padding:10px;box-shadow:0 16px 36px rgba(0,0,0,.45);transform-origin:top left;animation:pop calc(.25s*var(--spd)) var(--ease) backwards}
+  .vh{display:flex;align-items:center;gap:8px;padding:2px 4px 6px;font-size:14px}
+  .vh b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vrow{display:flex;flex-direction:column;gap:6px;padding:6px 4px;font-size:12px;color:var(--muted)}
+  .vrow span{display:flex;justify-content:space-between}
+  .vrow b{color:var(--text);font-family:'JetBrains Mono',monospace}
+  .vrow input{width:100%;accent-color:var(--accent)}
+  .vi{all:unset;display:flex;align-items:center;gap:10px;min-height:38px;padding:0 6px;border-radius:9px;font-size:13px;cursor:pointer;transition:background .15s}
+  .vi:hover,.vi:focus-visible{background:var(--surface2)}
+  .vi .sw{transform:scale(.8);margin:-4px}
+  .vi.lnk{color:var(--muted);font-size:12px}
   .note{margin:0;font-size:12px;color:var(--accent);text-align:center}
   .mici{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 10px;border-radius:14px;background:rgba(255,107,74,.12);border:1px solid rgba(255,107,74,.45);animation:up calc(.35s*var(--spd)) var(--ease) backwards;flex-wrap:wrap}
   .mic-ic{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--on-accent);flex-shrink:0}

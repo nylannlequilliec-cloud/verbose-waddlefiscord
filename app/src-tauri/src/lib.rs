@@ -1,8 +1,11 @@
-//! Cœur natif de Fiscord (Tauri 2). Au jalon 1, l'interface parle directement au serveur
-//! (HTTP + WebSocket). Les morceaux natifs arrivent ensuite ici : notifications, cache des
-//! images, compression des photos avant envoi, raccourcis globaux (appuyer pour parler)…
+//! Cœur natif de Fiscord (Tauri 2). L'interface parle directement au serveur (HTTP + WebSocket).
+//! Ici : notifications, micro, et sur PC (desktop.rs) la zone de notification, l'appuyer-pour-parler
+//! global, les non-lus sur l'icône et le lancement au démarrage.
 
 use tauri::webview::{PermissionKind, PermissionResponse};
+
+#[cfg(desktop)]
+mod desktop;
 
 #[tauri::command]
 fn app_version() -> &'static str {
@@ -76,7 +79,12 @@ fn unblock_media(app: &tauri::App) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // PC : une seule fenêtre Fiscord (relancer l'app la réaffiche, même réduite dans la zone de
+    // notification). Ce plugin doit passer en premier.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| desktop::show_main(app)));
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .on_permission_request(media_permission);
@@ -84,14 +92,28 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![desktop::HIDDEN_ARG])))
+        .on_window_event(desktop::on_window_event)
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            open_mic_settings,
+            desktop::set_close_to_tray,
+            desktop::set_ptt_key,
+            desktop::autostart,
+            desktop::set_unread
+        ]);
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![app_version, open_mic_settings]);
     builder
         .setup(|_app| {
             #[cfg(windows)]
             unblock_media(_app);
+            #[cfg(desktop)]
+            desktop::setup(_app);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_version, open_mic_settings])
         .run(tauri::generate_context!())
         .expect("impossible de lancer Fiscord");
 }

@@ -5,13 +5,17 @@
   // - toucher / clic n'importe où ailleurs (écouté en phase de capture : rien ne peut le bloquer),
   // - Échap, fenêtre qui perd le focus, changement d'écran,
   // - après une action (micro, casque, retour à l'appel, raccrocher),
-  // - tout seul après quelques secondes sans y toucher quand il a été ouvert au doigt.
+  // - tout seul après quelques secondes sans y toucher quand il a été ouvert au doigt,
+  // - clic sur la languette quand il est ouvert, même avec la souris encore dessus (état « shut »
+  //   jusqu'à ce que la souris s'en aille, sinon le survol le rouvrait aussitôt).
   import { app } from '../lib/store.svelte'
   import Icon from './Icon.svelte'
 
   let hover = $state(false)
   let pinned = $state(false)
   let kbd = $state(false)
+  /** Replié volontairement par un clic : le survol ne le rouvre pas tant que la souris reste dessus. */
+  let shut = $state(false)
   let el = $state<HTMLDivElement>()
   let hoverT: ReturnType<typeof setTimeout> | undefined
   let idleT: ReturnType<typeof setTimeout> | undefined
@@ -21,7 +25,7 @@
   const visibleHere = $derived((app.screen === 'dis' && app.conv === app.callConv)
     || (app.screen === 'com' && !!app.currentGuild?.channels.some((c) => c.id === app.callConv)))
   const show = $derived(app.prefs.dockTab && app.inCall && !visibleHere)
-  const open = $derived(show && (hover || pinned || kbd))
+  const open = $derived(show && !shut && (hover || pinned || kbd))
   const name = $derived(app.callName())
   const isChannel = $derived(!app.convs.some((c) => c.id === app.callConv))
   function back() {
@@ -36,7 +40,7 @@
 
   function closeAll() {
     clearTimeout(hoverT); clearTimeout(idleT); clearTimeout(actT)
-    hover = false; pinned = false; kbd = false
+    hover = false; pinned = false; kbd = false; shut = false
     if (el?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
   }
   $effect(() => { if (!show) closeAll() })
@@ -49,9 +53,15 @@
     if (pinned) idleT = setTimeout(() => { if (!hover && !kbd) closeAll() }, 5000)
   }
   function toggle() {
-    pinned = !pinned
-    if (!pinned) closeAll()
-    else armIdle()
+    if (open) {
+      // Replie tout de suite, même sous la souris (le survol ne compte plus jusqu'à la sortie).
+      clearTimeout(hoverT); clearTimeout(idleT); clearTimeout(actT)
+      pinned = false; kbd = false; shut = true
+    } else {
+      shut = false
+      pinned = true
+      armIdle()
+    }
   }
   /** Après une action : on laisse voir le changement (bouton qui passe au rouge), puis on replie. */
   function done(f: () => unknown, now = false) {
@@ -71,7 +81,8 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div bind:this={el} class="cdock" class:show class:open role="group" aria-label="Appel en cours"
-  onpointerenter={(e) => { if (e.pointerType === 'mouse') { clearTimeout(hoverT); hoverT = setTimeout(() => (hover = true), 120) } }}
+  class:shut
+  onpointerenter={(e) => { if (e.pointerType === 'mouse' && !shut) { clearTimeout(hoverT); hoverT = setTimeout(() => (hover = true), 120) } }}
   onpointerleave={(e) => { if (e.pointerType === 'mouse') closeAll() }}
   onpointerdown={() => armIdle()}
   onfocusin={(e) => { if ((e.target as HTMLElement).matches(':focus-visible')) kbd = true }}
@@ -92,6 +103,15 @@
 
 <style>
   .ctab{display:flex!important;align-items:center;justify-content:center;gap:6px}
+  /* La remontée garde son mouvement mais ne traîne jamais, même à vitesse ×3 : 0,7 s au plus. */
+  .cdock{transition-duration:min(calc(.5s*var(--spd)),.7s)}
+  /* Repliée d'un clic : elle part tout de suite. */
+  .cdock.shut{transition-delay:0s}
+  /* Pastille « en direct » : pulsation en transform/opacity (la version box-shadow redessinait tout). */
+  .cdock :global(.live){animation:none;position:relative}
+  .cdock :global(.live)::after{content:'';position:absolute;inset:0;border-radius:50%;background:#3ddc84;animation:lv 1.4s ease-out infinite}
+  @keyframes lv{from{transform:scale(1);opacity:.7}to{transform:scale(2.3);opacity:0}}
+  .cdock:not(.show) :global(.live)::after,:global(:root.idle) .cdock :global(.live)::after{animation-play-state:paused}
   .chv{color:#8ef0b4;display:grid;transition:transform calc(.35s*var(--spd)) var(--ease)}
   .open .chv{transform:rotate(180deg)}
 </style>

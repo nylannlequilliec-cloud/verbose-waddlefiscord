@@ -13,16 +13,28 @@
     const ql = q.trim().toLowerCase()
     const all = [
       ...app.convs.map((c) => ({ key: 'c' + c.id, name: app.convName(c), kind: c.is_group ? 'Groupe' : 'Discussion', go: () => { app.go('dis'); app.openConv(c.id) } })),
-      ...app.users.filter((u) => u.id !== app.me?.id).map((u) => ({ key: 'u' + u.id, name: u.display_name, kind: 'Contact', go: () => app.go('con') })),
+      // Un contact trouvé ouvre directement la discussion avec lui (comme Ctrl+K sur Discord).
+      ...app.users.filter((u) => u.id !== app.me?.id).map((u) => ({ key: 'u' + u.id, name: u.display_name, kind: 'Contact', go: () => app.openDm(u.id) })),
     ]
     return (ql ? all.filter((r) => r.name.toLowerCase().includes(ql)) : all.slice(0, 6)).slice(0, 12)
   })
   const myName = $derived(app.me?.display_name ?? 'Toi')
-    function outside(e: PointerEvent) {
+  let qIn = $state<HTMLInputElement>()
+  // Recherche ouverte : le curseur est tout de suite dans le champ.
+  $effect(() => { if (app.search) { q = ''; setTimeout(() => qIn?.focus(), 30) } })
+  function outside(e: PointerEvent) {
     const t = e.target as HTMLElement
     if ((app.search || app.prof) && !t.closest('.drop') && !t.closest('.hright')) { app.search = false; app.prof = false }
   }
-  function key(e: KeyboardEvent) { if (e.key === 'Escape') { app.search = false; app.prof = false } }
+  function key(e: KeyboardEvent) {
+    if (e.key === 'Escape') { app.search = false; app.prof = false }
+    // Ctrl+K : recherche rapide (comme Discord).
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); app.search = !app.search; app.prof = false }
+  }
+  /** Entrée dans la recherche : ouvre le premier résultat. */
+  function enter(e: KeyboardEvent) {
+    if (e.key === 'Enter' && results[0]) { results[0].go(); app.search = false }
+  }
 </script>
 
 <svelte:window onpointerdown={outside} onkeydown={key} />
@@ -66,11 +78,14 @@
 <style>
   .upd{background:#2f9e5c!important;color:#fff!important;animation:ringp 2s infinite}
   .upd:hover{transform:scale(1.08)}
+  /* Décoration néon : rotation sur sa propre couche (pas de recalcul de style), en pause quand la fenêtre est en arrière-plan. */
+  .neon{will-change:transform}
+  :global(:root.idle) .neon,:global(:root.idle) .upd{animation-play-state:paused}
 </style>
 
 <aside class="drop" class:on={app.search} inert={!app.search} aria-label="Recherche" style="position:absolute;top:70px;right:14px;width:340px;max-width:calc(100% - 28px);max-height:70vh;background:var(--surface);border:1px solid var(--border);border-radius:18px;box-shadow:0 20px 40px rgba(0,0,0,.45);padding:16px;display:flex;flex-direction:column;gap:12px;z-index:20">
   <label for="fz-q" style="font:700 17px 'Space Grotesk',sans-serif">Rechercher</label>
-  <input id="fz-q" bind:value={q} placeholder="Personne, discussion…" autocomplete="off" style="height:44px;border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
+  <input id="fz-q" bind:this={qIn} bind:value={q} onkeydown={enter} placeholder="Personne, discussion…" autocomplete="off" style="height:44px;border-radius:12px;border:1px solid var(--field);background:var(--bg);color:var(--text);padding:0 14px;font:14px Inter,sans-serif">
   <div style="display:flex;flex-direction:column;gap:4px;overflow:auto">
     {#each results as s (s.key)}
       <button class="tab msg" onclick={() => { s.go(); app.search = false }} style="justify-content:flex-start;text-align:left;color:var(--text)">
