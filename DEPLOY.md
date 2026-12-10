@@ -36,7 +36,7 @@ cp .env.example .env
 nano .env   # mets un long mot de passe Postgres, un code d'invitation, et FISCORD_DOMAIN=fiscord.mission-poilus.cloud
 ```
 
-(Le dépôt est privé : GitHub te demandera un « personal access token » à la place du mot de passe, ou utilise une clé SSH.)
+(Le dépôt est public : pas besoin de mot de passe pour le cloner.)
 
 ## 4. Lancer
 

@@ -10,7 +10,7 @@ services:
     volumes: [pgdata:/var/lib/postgresql/data]
 
   server:
-    image: ghcr.io/nylannlequilliec-cloud/fiscord-server:latest
+    image: ghcr.io/nylannlequilliec-cloud/fiscord-srv:latest
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://fiscord:${POSTGRES_PASSWORD}@postgres:5432/fiscord
