@@ -79,7 +79,7 @@ jobs:
       - name: Générer le projet Android et compiler l'APK
         working-directory: app
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}${{ secrets.ANDROID_KEYSTORE_B64_2 }}${{ secrets.ANDROID_KEYSTORE_B64_3 }}
           KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
@@ -91,6 +91,7 @@ jobs:
             npx tauri android build --apk --target aarch64
             UNSIGNED=$(find src-tauri/gen/android -name "*release-unsigned.apk" | head -1)
             BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+            # La clé peut être découpée en 3 secrets (B64, B64_2, B64_3) : plus facile à coller depuis un téléphone.
             # Tolère espaces / retours à la ligne ajoutés au copier-coller.
             printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > "$RUNNER_TEMP/fiscord.p12"
             echo "Clé : $(printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n\t' | wc -c) caractères base64 (attendu 1352), $(wc -c < "$RUNNER_TEMP/fiscord.p12") octets (attendu 1014)"
