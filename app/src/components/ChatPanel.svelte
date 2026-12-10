@@ -9,11 +9,14 @@
   import Icon from './Icon.svelte'
   import MessageRow, { type RowCtx } from './MessageRow.svelte'
   import { fmtDay } from '../lib/util'
-  import { tick, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import { copyText } from '../lib/notify'
   import { EMOJIS, pushRecent, quickEmojis, recentEmojis } from '../lib/rich'
   import { layer, plural, takeUnread } from '../lib/ui-helpers.svelte'
-  import type { Message, User } from '../lib/api'
+  import type { Attachment, Gif, Message, User } from '../lib/api'
+  import { MAX_BYTES, MAX_FILES, fmtSize, kindOf, prepare, seedUnfurl, type Kind, type MediaItem } from '../lib/media'
+  import Lightbox from './Lightbox.svelte'
+  import GifPicker from './GifPicker.svelte'
 
   let { convId, placeholder = 'Écris un message…', empty = 'Aucun message. Lance la discussion !' }: { convId: string; placeholder?: string; empty?: string } = $props()
 
@@ -55,6 +58,20 @@
   let roving = $state<string | null>(null)
   let lastId = ''
 
+  // --- médias : fichiers en attente (par discussion), glisser-déposer, GIF, visionneuse
+  type Pending = {
+    key: string; file: File; name: string; size: number; kind: Kind; preview: string
+    progress: number; state: 'prep' | 'up' | 'done' | 'err'; err: string; ctrl: AbortController; job: Promise<Attachment | null>
+  }
+  let pendingBy = $state<Record<string, Pending[]>>({})
+  const pending = $derived(pendingBy[convId] ?? [])
+  let fileIn = $state<HTMLInputElement>()
+  let gifBtn = $state<HTMLButtonElement>()
+  let gifOpen = $state(false)
+  let dragDepth = $state(0)
+  let lightbox = $state<{ items: MediaItem[]; i: number } | null>(null)
+  const sendLabel = $derived(editing ? 'Enregistrer' : sending && pending.length ? 'Envoi…' : 'Envoyer')
+
   const list = $derived(app.msgs[convId])
   const typers = $derived.by(() => {
     const t = app.typing[convId]
@@ -73,6 +90,7 @@
       shown = WINDOW; err = ''; replyTo = null; editing = null; confirmDel = null; picker = null; sheet = null; atQuery = null
       atBottom = true; farUp = false; newWhileUp = 0; announce = ''; roving = null; lastId = ''
       newFrom = null; pendingNew = takeUnread(id)
+      gifOpen = false; lightbox = null; dragDepth = 0
     })
   })
   // Le message cité ou en cours de modification a été supprimé (par quelqu'un d'autre) : on oublie.
@@ -126,7 +144,7 @@
     untrack(() => {
       if (lastId && id !== lastId && app.live.has(id) && !isMine(last.author_id)) {
         if (!atBottom) newWhileUp++
-        announce = `${nameOf(last.author_id)} : ${last.content.slice(0, 200)}`
+        announce = `${nameOf(last.author_id)} : ${last.content.slice(0, 200) || 'a envoyé un fichier'}`
       }
       lastId = id
     })
@@ -197,6 +215,88 @@
   }
 
   function setDraft(v: string) { app.drafts[convId] = v }
+
+  // --- fichiers joints : préparés (photos compressées) et envoyés dès qu'on les ajoute
+  async function run(p: Pending): Promise<Attachment | null> {
+    try {
+      const r = await prepare(p.file)
+      if (p.ctrl.signal.aborted) return null
+      if (r.blob.size > MAX_BYTES) throw new Error(`Trop gros : ${fmtSize(r.blob.size)} (50 Mo max)`)
+      p.size = r.blob.size; p.state = 'up'
+      const a = await app.upload(r.blob, r.name, { width: r.width, height: r.height, signal: p.ctrl.signal, onProgress: (f) => (p.progress = f) })
+      p.state = 'done'; p.progress = 1
+      return a
+    } catch (x) {
+      if (!p.ctrl.signal.aborted) { p.state = 'err'; p.err = (x as Error).message }
+      return null
+    }
+  }
+  function start(p: Pending) {
+    p.state = 'prep'; p.progress = 0; p.err = ''; p.ctrl = new AbortController()
+    p.job = run(p)
+  }
+  function addFiles(list: FileList | File[] | null | undefined) {
+    const files = [...(list ?? [])]
+    if (!files.length) return
+    if (editing) { app.toast('Termine d\'abord la modification du message'); return }
+    if (!pendingBy[convId]) pendingBy[convId] = []
+    const arr = pendingBy[convId] // le proxy réactif (pas le tableau brut)
+    const room = MAX_FILES - arr.length
+    if (room <= 0) { app.toast(`${MAX_FILES} fichiers maximum par message`); return }
+    if (files.length > room) app.toast(`${MAX_FILES} fichiers maximum : ${files.length - room} laissé${files.length - room > 1 ? 's' : ''} de côté`)
+    for (const f of files.slice(0, room)) {
+      const kind = kindOf(f.type)
+      arr.push({
+        key: Math.random().toString(36).slice(2), file: f, name: f.name || 'image.png', size: f.size, kind,
+        preview: kind === 'image' || kind === 'video' ? URL.createObjectURL(f) : '',
+        progress: 0, state: 'prep', err: '', ctrl: new AbortController(), job: Promise.resolve(null),
+      })
+      start(arr[arr.length - 1])
+    }
+    err = ''
+    ta?.focus()
+  }
+  function unpend(p: Pending) {
+    p.ctrl.abort()
+    if (p.preview) URL.revokeObjectURL(p.preview)
+    const arr = pendingBy[convId]
+    if (arr) pendingBy[convId] = arr.filter((x) => x.key !== p.key)
+    ta?.focus()
+  }
+  function onPaste(e: ClipboardEvent) {
+    const files = e.clipboardData?.files
+    if (!files?.length || editing) return
+    e.preventDefault()
+    addFiles(files)
+  }
+  // Glisser-déposer n'importe où dans la fenêtre (le cadre s'affiche sur la discussion).
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
+  function dEnter(e: DragEvent) { if (hasFiles(e)) { e.preventDefault(); dragDepth++ } }
+  function dOver(e: DragEvent) { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer!.dropEffect = 'copy' } }
+  function dLeave(e: DragEvent) { if (hasFiles(e)) dragDepth = Math.max(0, dragDepth - 1) }
+  function dDrop(e: DragEvent) {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    dragDepth = 0
+    addFiles(e.dataTransfer?.files)
+  }
+  async function sendGif(g: Gif) {
+    gifOpen = false
+    const conv = convId
+    const url = /^https?:/i.test(g.full) ? g.full : app.mediaBase + g.full
+    // L'aperçu est connu d'avance : le GIF s'affiche tout de suite, à la bonne taille.
+    seedUnfurl({ url, kind: 'image', image: url, title: g.title, width: g.width, height: g.height })
+    try {
+      await app.send(url, conv, replyTo?.id)
+      replyTo = null; newFrom = null
+      await tick()
+      toPresent()
+    } catch (x) { app.toast((x as Error).message) }
+  }
+  // Discussion quittée pour de bon : on arrête les envois en cours et on libère les aperçus.
+  onDestroy(() => { for (const l of Object.values(pendingBy)) for (const p of l) { p.ctrl.abort(); if (p.preview) URL.revokeObjectURL(p.preview) } })
+  /** Une image finit de charger alors qu'on est en bas : on y reste. */
+  function stick() { if (atBottom && scroller && scroller.scrollTop !== 0) scroller.scrollTop = 0 }
   function setValue(v: string) { if (editing) editText = v; else setDraft(v) }
 
   async function submit(e: Event) {
@@ -204,11 +304,21 @@
     if (sending) return
     if (editing) return saveEdit()
     const text = draft.trim()
-    if (!text) return
+    const conv = convId
+    const files = pending.slice()
+    if (!text && !files.length) return
+    if (files.some((p) => p.state === 'err')) { err = 'Un fichier n\'est pas parti : réessaie-le ou retire-le.'; return }
     sending = true; err = ''
     try {
-      await app.send(text, convId, replyTo?.id)
-      setDraft('')
+      if (files.length) {
+        // On attend la fin des envois en cours, puis texte + fichiers partent ensemble.
+        const atts = await Promise.all(files.map((p) => p.job))
+        if (atts.some((a) => !a)) { err = 'Un fichier n\'est pas parti : réessaie-le ou retire-le.'; return }
+        await app.sendWithFiles(text, conv, replyTo?.id, atts.map((a) => a!.id))
+        for (const p of files) if (p.preview) URL.revokeObjectURL(p.preview)
+        pendingBy[conv] = (pendingBy[conv] ?? []).filter((p) => !files.some((f) => f.key === p.key))
+      } else await app.send(text, conv, replyTo?.id)
+      app.drafts[conv] = ''
       replyTo = null
       newFrom = null
       await tick()
@@ -409,6 +519,7 @@
     askDelete(m) { picker = null; confirmDel = m.id },
     cancelDelete() { confirmDel = null },
     setRoving(id) { if (roving !== id) roving = id },
+    openMedia(items, i) { lightbox = { items, i } },
   }
 </script>
 
@@ -423,7 +534,7 @@
 
 <div class="mwrap">
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div bind:this={scroller} onscroll={onScroll} onkeydown={onListKey} class="msgs" class:noava={!app.prefs.avatars} class:t={touch} role="region" aria-label="Messages">
+  <div bind:this={scroller} onscroll={onScroll} onkeydown={onListKey} onloadcapture={stick} onloadedmetadatacapture={stick} class="msgs" class:noava={!app.prefs.avatars} class:t={touch} role="region" aria-label="Messages">
     {#if typers}<div style="font-size:13px;color:var(--muted)">{typers} <span class="dot">●</span><span class="dot" style="animation-delay:.2s">●</span><span class="dot" style="animation-delay:.4s">●</span></div>{/if}
     {#each view.msgs as m (m.id)}
       {@const mt = view.meta.get(m.id)!}
@@ -437,6 +548,15 @@
       {#if newWhileUp}<b>{plural(newWhileUp, 'nouveau message', 'nouveaux messages')}</b><span aria-hidden="true">·</span>{/if}
       Sauter au plus récent <Icon name="down" size={16} sw={2.4} />
     </button>
+  {/if}
+  {#if dragDepth > 0}
+    <div class="dropz" aria-hidden="true">
+      <div class="dropin">
+        <span class="dropic"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7 9l5-5 5 5" /><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /></svg></span>
+        <b>Lâche tes fichiers ici</b>
+        <span>Photos, vidéos, documents… jusqu'à {MAX_FILES} fichiers, 50 Mo chacun</span>
+      </div>
+    </div>
   {/if}
   <!-- Annonce des seuls messages qui arrivent (pas de relecture de toute la liste). -->
   <div class="sr" aria-live="polite" aria-atomic="true">{announce}</div>
@@ -461,15 +581,51 @@
     {@const rt = replyTo}
     <div class="ctx">
       <span class="ctxl"><Icon name="reply" size={15} /></span>
-      <button type="button" class="ctxt ctxb" onclick={() => jump(rt.id)}>En réponse à <b>{nameOf(rt.author_id)}</b> <span class="hint">{rt.content.slice(0, 80)}</span></button>
+      <button type="button" class="ctxt ctxb" onclick={() => jump(rt.id)}>En réponse à <b>{nameOf(rt.author_id)}</b> <span class="hint">{rt.content.slice(0, 80) || 'Pièce jointe'}</span></button>
       <button type="button" class="ctxx" onclick={() => (replyTo = null)} aria-label="Ne plus répondre" title="Annuler la réponse"><Icon name="x" size={16} /></button>
     </div>
   {/if}
+  {#if pending.length && !editing}
+    <ul class="tray" aria-label="Fichiers à envoyer">
+      {#each pending as p (p.key)}
+        <li class="pf" class:err={p.state === 'err'} class:done={p.state === 'done'} title={p.err || p.name}>
+          {#if p.kind === 'image'}<img src={p.preview} alt="" />
+          {:else if p.kind === 'video'}<video src={p.preview} muted preload="metadata"></video>
+          {:else}<span class="pfile"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h8l5 5v13H6z" /><path d="M14 3v5h5" /></svg><span>{p.name}</span></span>{/if}
+          {#if p.state === 'err'}
+            <button type="button" class="pretry" onclick={() => start(p)} aria-label="Réessayer {p.name}">Réessayer</button>
+          {:else if p.state !== 'done'}
+            <span class="pbar" aria-hidden="true"><span style:transform="scaleX({p.state === 'prep' ? 0.04 : Math.max(0.04, p.progress)})"></span></span>
+          {/if}
+          <span class="psz">{fmtSize(p.size)}</span>
+          <button type="button" class="px" onclick={() => unpend(p)} disabled={sending} aria-label="Retirer {p.name}" title="Retirer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if !editing}
+    <input bind:this={fileIn} type="file" multiple hidden onchange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = '' }} />
+    <button type="button" class="ib" onclick={() => fileIn?.click()} aria-label="Joindre des fichiers" title="Joindre des fichiers (ou colle / glisse-les ici)">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5" /><path d="M12 8v8M8 12h8" /></svg>
+    </button>
+  {/if}
   <label for="fz-msg" class="sr">{editing ? 'Modifier le message' : 'Message'}</label>
-  <textarea bind:this={ta} id="fz-msg" {value} onkeydown={onKey} oninput={onInput} onclick={detectAt} onblur={() => setTimeout(() => (atQuery = null), 150)} rows="1" maxlength="4000" {placeholder} autocomplete="off" enterkeyhint={touch ? 'enter' : 'send'} style="flex:1;min-width:0;min-height:44px;max-height:140px;border-radius:12px;border:1px solid {editing ? 'var(--accent)' : 'var(--field)'};background:var(--bg);color:var(--text);padding:11px 14px;font:15px Inter,sans-serif;resize:none;field-sizing:content"></textarea>
-  <button class="btn send" type="submit" disabled={sending || !value.trim()}>{editing ? 'Enregistrer' : 'Envoyer'}</button>
+  <textarea bind:this={ta} id="fz-msg" {value} onkeydown={onKey} oninput={onInput} onpaste={onPaste} onclick={detectAt} onblur={() => setTimeout(() => (atQuery = null), 150)} rows="1" maxlength="4000" {placeholder} autocomplete="off" enterkeyhint={touch ? 'enter' : 'send'} style="flex:1;min-width:0;min-height:44px;max-height:140px;border-radius:12px;border:1px solid {editing ? 'var(--accent)' : 'var(--field)'};background:var(--bg);color:var(--text);padding:11px 14px;font:15px Inter,sans-serif;resize:none;field-sizing:content"></textarea>
+  {#if !editing}
+    <div class="gifw" use:layer={{ open: gifOpen, close: () => (gifOpen = false), ret: gifBtn }}>
+      <button bind:this={gifBtn} type="button" class="ib gifb" class:on={gifOpen} onclick={() => (gifOpen = !gifOpen)} aria-expanded={gifOpen} aria-label="Envoyer un GIF" title="GIF">GIF</button>
+      {#if gifOpen}<GifPicker pick={sendGif} />{/if}
+    </div>
+  {/if}
+  <button class="btn send" class:ed={!!editing} type="submit" aria-label={sendLabel} disabled={sending || !(value.trim() || (!editing && pending.length))}>
+    <span class="sendt">{sendLabel}</span>
+    <svg class="sendi" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 20 4l-6 16-2.5-6.5z" /><path d="m11.5 13.5 4-4" /></svg>
+  </button>
   {#if err}<p role="alert" style="flex-basis:100%;margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
 </form>
+
+<svelte:window ondragenter={dEnter} ondragover={dOver} ondragleave={dLeave} ondrop={dDrop} />
+{#if lightbox}<Lightbox items={lightbox.items} index={lightbox.i} close={() => (lightbox = null)} />{/if}
 
 {#if picker}
   {@const pm = picker.m}
@@ -487,7 +643,7 @@
   <div class="scrim" role="presentation" onclick={closeAll}></div>
   <div class="sheet" role="dialog" aria-modal="true" aria-label="Actions du message" use:layer={{ open: true, close: closeAll }}>
     <div class="grab" aria-hidden="true"></div>
-    <p class="sprev"><b>{nameOf(sm.author_id)}</b> {sm.content.slice(0, 90)}{sm.content.length > 90 ? '…' : ''}</p>
+    <p class="sprev"><b>{nameOf(sm.author_id)}</b> {sm.content.slice(0, 90) || 'Pièce jointe'}{sm.content.length > 90 ? '…' : ''}</p>
     {#if confirmDel === sm.id}
       <p style="margin:4px 4px 10px;font-size:15px">Supprimer ce message ? Il disparaîtra pour tout le monde.</p>
       <button type="button" class="sact danger" onclick={() => del(sm)}><Icon name="trash" size={20} /> Supprimer</button>
@@ -500,7 +656,7 @@
       {#if sheetMore}<div class="sgrid">{@render emojiGrid(sm, 'big')}</div>{/if}
       <button type="button" class="sact" onclick={() => startReply(sm)}><Icon name="reply" size={20} /> Répondre</button>
       {#if smMine}<button type="button" class="sact" onclick={() => startEdit(sm)}><Icon name="edit" size={20} /> Modifier</button>{/if}
-      <button type="button" class="sact" onclick={() => copy(sm)}><Icon name="copy" size={20} /> Copier le texte</button>
+      {#if sm.content}<button type="button" class="sact" onclick={() => copy(sm)}><Icon name="copy" size={20} /> Copier le texte</button>{/if}
       {#if canDelete(sm)}<button type="button" class="sact danger" onclick={() => (confirmDel = sm.id)}><Icon name="trash" size={20} /> Supprimer</button>{/if}
     {/if}
   </div>
@@ -516,7 +672,44 @@
 
   /* Envoyer : désactivé mais lisible */
   .send { background: var(--accent); color: var(--on-accent) }
+  .sendi { display: none }
+  /* Téléphone : bouton Envoyer en icône, pour laisser de la place au champ. */
+  @media (max-width: 520px) {
+    .send:not(.ed) { width: 48px; padding: 0; display: grid; place-items: center }
+    .send:not(.ed) .sendt { display: none }
+    .send:not(.ed) .sendi { display: block }
+    .ib { width: 36px }
+  }
   .send:disabled { background: var(--surface2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); cursor: default; transform: none }
+
+  /* médias : boutons du champ, fichiers en attente, dépôt */
+  .ib { width: 40px; height: 44px; flex-shrink: 0; border: 0; border-radius: 12px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: color .2s, background .2s, transform calc(.25s * var(--spd)) var(--ease) }
+  .ib:active { transform: scale(.88) }
+  .ib.on { color: var(--accent); background: var(--surface2) }
+  .gifw { display: contents }
+  .gifb { font: 800 12px Inter, sans-serif; letter-spacing: .04em }
+  .gifb::before { content: ""; position: absolute; width: 30px; height: 22px; border: 2px solid currentColor; border-radius: 6px }
+  .gifb { position: relative }
+  .tray { flex-basis: 100%; display: flex; gap: 8px; margin: 0; padding: 2px 2px 4px; list-style: none; overflow-x: auto; scrollbar-width: thin }
+  .pf { position: relative; width: 84px; height: 84px; flex-shrink: 0; border-radius: 14px; overflow: hidden; background: var(--surface2); border: 1px solid var(--border); animation: pfIn calc(.45s * var(--spd)) var(--ease) both; transition: border-color .3s }
+  .pf.done { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) }
+  .pf.err { border-color: var(--danger) }
+  .pf img, .pf video { width: 100%; height: 100%; object-fit: cover; display: block }
+  .pfile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 100%; padding: 22px 6px 10px; color: var(--accent) }
+  .pfile span { max-width: 100%; font-size: 11px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .psz { position: absolute; left: 4px; top: 4px; padding: 1px 5px; border-radius: 6px; background: rgba(0, 0, 0, .6); color: #fff; font: 600 10px Inter, sans-serif }
+  .pbar { position: absolute; left: 6px; right: 6px; bottom: 6px; height: 4px; border-radius: 2px; background: rgba(0, 0, 0, .45); overflow: hidden }
+  .pbar span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform .25s linear }
+  .pretry { position: absolute; inset: auto 4px 4px; height: 24px; border: 0; border-radius: 7px; background: var(--danger); color: #fff; font: 700 11px Inter, sans-serif; cursor: pointer }
+  .px { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, .65); color: #fff; display: grid; place-items: center; cursor: pointer; transition: background .2s, transform calc(.2s * var(--spd)) var(--ease) }
+  .tt .px { width: 30px; height: 30px }
+  .px:active { transform: scale(.85) }
+  @keyframes pfIn { from { opacity: 0; transform: translateY(14px) scale(.8) rotate(-4deg) } to { opacity: 1; transform: none } }
+  .dropz { position: absolute; inset: 10px; z-index: 7; display: grid; place-items: center; border-radius: 22px; background: color-mix(in srgb, var(--bg) 78%, transparent); border: 3px dashed var(--accent); pointer-events: none; animation: fade calc(.25s * var(--spd)) both }
+  .dropin { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--muted); font-size: 14px; animation: up calc(.45s * var(--spd)) var(--ease) both }
+  .dropin b { color: var(--text); font-size: 20px }
+  .dropic { width: 84px; height: 84px; border-radius: 26px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); box-shadow: 0 16px 40px color-mix(in srgb, var(--accent) 45%, transparent); animation: bob 1.4s var(--ease) infinite alternate }
+  @keyframes bob { from { transform: translateY(4px) rotate(-4deg) } to { transform: translateY(-6px) rotate(4deg) } }
 
   /* bandeau réponse / modification au-dessus du champ */
   .ctx { flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 4px 4px 10px; border-radius: 10px; background: var(--surface2); border-left: 3px solid var(--accent); font-size: 13px; animation: up calc(.25s * var(--spd)) var(--ease) both }
@@ -545,6 +738,8 @@
     .ctxx:hover { background: var(--surface); color: var(--text) }
     .ati:hover { background: var(--surface2) }
     .eb:hover { background: var(--surface2); transform: scale(1.18) }
+    .ib:hover { color: var(--accent); background: var(--surface2); transform: translateY(-2px) }
+    .px:hover { background: var(--danger) }
   }
 
   /* feuille d'actions (tactile) */
