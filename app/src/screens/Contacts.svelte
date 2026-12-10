@@ -28,6 +28,8 @@
       try { hits = await app.searchUsers(v) } catch (x) { err = (x as Error).message } finally { searching = false }
     }, 250)
   }
+  // Quand la liste d'amis change (ex. l'autre accepte), on rafraîchit les résultats affichés.
+  $effect(() => { void app.friends; if (q.trim()) onSearch() })
   async function act(fn: () => Promise<unknown>, ok: string) {
     err = ''; info = ''
     try { await fn(); info = ok; if (q) onSearch() } catch (x) { err = (x as Error).message }
