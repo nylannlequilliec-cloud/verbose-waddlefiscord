@@ -202,6 +202,92 @@ await sleep(200)
 assert(events.some((e) => e.type === 'guild_removed' && e.guild_id === g.id), 'gateway : guild_removed après suppression')
 assert((await call('GET', '/api/guilds', null, a.token)).body.length === 0, 'le serveur a disparu pour tout le monde')
 
+// ---------------------------------------------------------------- chat riche
+const post = (conv, content, token, extra = {}) => call('POST', `/api/conversations/${conv}/messages`, { content, ...extra }, token)
+const plain = (await post(dm.id, 'Message simple', a.token)).body
+assert(plain.edited_at === null && plain.reply_to === null && Array.isArray(plain.reactions) && plain.reactions.length === 0,
+  'message envoyé avec edited_at, reply_to et reactions vides')
+
+events.length = 0
+const edit = await call('PATCH', `/api/messages/${sent.id}`, { content: '  Salut Hugo, ça va ?  ' }, a.token)
+assert(edit.status === 200 && edit.body.content === 'Salut Hugo, ça va ?' && edit.body.edited_at, 'modifier son message (espaces retirés, edited_at)')
+await sleep(200)
+assert(events.some((e) => e.type === 'message_updated' && e.message.id === sent.id && e.message.content === 'Salut Hugo, ça va ?'), 'gateway : message_updated après modification')
+assert((await call('PATCH', `/api/messages/${sent.id}`, { content: '​ ' }, a.token)).status === 400, 'modification vide refusée')
+const editOther = await call('PATCH', `/api/messages/${sent.id}`, { content: 'piraté' }, b.token)
+assert(editOther.status === 403, 'interdit de modifier le message d\'un autre (403)')
+assert((await call('PATCH', `/api/messages/${sent.id}`, { content: 'x' }, c.token)).status === 404, 'un intrus ne voit pas le message (404)')
+assert((await call('DELETE', `/api/messages/${sent.id}`, null, b.token)).status === 403, 'en MP, impossible de supprimer le message de l\'autre')
+
+const reply = await post(dm.id, 'Oui et toi ?', b.token, { reply_to_id: sent.id })
+assert(reply.status === 200 && reply.body.reply_to?.id === sent.id && reply.body.reply_to.author_id === a.user.id
+  && reply.body.reply_to.content === 'Salut Hugo, ça va ?', 'répondre à un message (citation renvoyée)')
+const long = (await post(dm.id, 'x'.repeat(300), a.token)).body
+const replyLong = (await post(dm.id, 'ok', b.token, { reply_to_id: long.id })).body
+assert(replyLong.reply_to.content.length === 120, 'citation tronquée à 120 caractères')
+
+// Réactions
+events.length = 0
+const r1 = await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('👍')}`, null, a.token)
+assert(r1.status === 200 && r1.body.reactions.length === 1 && r1.body.reactions[0].emoji === '👍' && r1.body.reactions[0].user_ids[0] === a.user.id, 'réaction ajoutée')
+await sleep(200)
+assert(events.some((e) => e.type === 'message_updated' && e.message.id === reply.body.id && e.message.reactions[0]?.emoji === '👍'), 'gateway : message_updated reçu par l\'autre après une réaction')
+const r2 = (await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('👍')}`, null, b.token)).body
+assert(r2.reactions[0].user_ids.length === 2, 'deux personnes sur la même réaction')
+const r3 = (await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('👍')}`, null, b.token)).body
+assert(r3.reactions[0].user_ids.length === 2, 'réagir deux fois : sans effet')
+const fam = '👨‍👩‍👧'
+assert((await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent(fam)}`, null, b.token)).status === 200, 'emoji composé (ZWJ) accepté')
+assert((await call('PUT', `/api/messages/${reply.body.id}/reactions/lol`, null, a.token)).status === 400, 'réaction en texte ASCII refusée')
+assert((await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('é')}`, null, a.token)).status === 400, 'réaction en lettre refusée')
+assert((await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('😀'.repeat(9))}`, null, a.token)).status === 400, 'réaction de plus de 32 octets refusée')
+assert((await call('PUT', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('👍')}`, null, c.token)).status === 404, 'un intrus ne peut pas réagir')
+events.length = 0
+const r4 = (await call('DELETE', `/api/messages/${reply.body.id}/reactions/${encodeURIComponent('👍')}`, null, a.token)).body
+assert(r4.reactions.find((x) => x.emoji === '👍').user_ids.join() === b.user.id, 'réaction retirée')
+await sleep(200)
+assert(events.some((e) => e.type === 'message_updated' && e.message.id === reply.body.id), 'gateway : message_updated après retrait')
+const EMO = ['😀','😂','😍','😎','😭','😡','👍','👎','🙏','🔥','🎉','💯','❤️','💔','👀','🤔','😴','🤯','🥳','😇','🍕']
+let lastStatus = 0
+for (const e of EMO) lastStatus = (await call('PUT', `/api/messages/${plain.id}/reactions/${encodeURIComponent(e)}`, null, a.token)).status
+assert(lastStatus === 400, '20 emojis différents maximum par message')
+
+const hist2 = (await call('GET', `/api/conversations/${dm.id}/messages`, null, b.token)).body
+const hReply = hist2.find((m) => m.id === reply.body.id)
+const hSent = hist2.find((m) => m.id === sent.id)
+assert(hSent.edited_at && hReply.reply_to?.id === sent.id && hReply.reactions.length === 2 && hist2.find((m) => m.id === plain.id).reactions.length === 20,
+  'historique : edited_at, reply_to et reactions')
+
+// Suppression
+events.length = 0
+assert((await call('DELETE', `/api/messages/${sent.id}`, null, a.token)).status === 204, 'supprimer son message')
+await sleep(200)
+assert(events.some((e) => e.type === 'message_deleted' && e.message_id === sent.id && e.conversation_id === dm.id), 'gateway : message_deleted reçu')
+const hist3 = (await call('GET', `/api/conversations/${dm.id}/messages`, null, b.token)).body
+assert(!hist3.some((m) => m.id === sent.id) && hist3.find((m) => m.id === reply.body.id).reply_to === null, 'message disparu, la réponse reste sans citation')
+assert((await call('DELETE', `/api/messages/${sent.id}`, null, a.token)).status === 404, 'supprimer deux fois : 404')
+
+// Salon de serveur : modération par le propriétaire et un admin
+const g2 = (await call('POST', '/api/guilds', { name: 'Modération' }, a.token)).body
+const inv2 = (await call('POST', `/api/guilds/${g2.id}/invites`, {}, a.token)).body
+await call('POST', `/api/invites/${inv2.code}`, null, b.token)
+await call('POST', `/api/invites/${inv2.code}`, null, c.token)
+const gconv = g2.channels[0].conversation_id
+const mB = (await post(gconv, 'message de Hugo', b.token)).body
+const mB2 = (await post(gconv, 'autre message de Hugo', b.token)).body
+const mA = (await post(gconv, 'message de Léa', a.token)).body
+assert((await call('DELETE', `/api/messages/${mA.id}`, null, c.token)).status === 403, 'un membre simple ne supprime pas le message d\'un autre')
+assert((await post(dm.id, 'réponse croisée', a.token, { reply_to_id: mB.id })).status === 400, 'reply_to d\'une autre discussion refusé (400)')
+assert((await post(gconv, 'réponse fantôme', a.token, { reply_to_id: crypto.randomUUID() })).status === 400, 'reply_to inconnu refusé (400)')
+events.length = 0
+assert((await call('DELETE', `/api/messages/${mB.id}`, null, a.token)).status === 204, 'le propriétaire du serveur supprime le message d\'un membre')
+await sleep(200)
+assert(events.some((e) => e.type === 'message_deleted' && e.message_id === mB.id), 'gateway : message_deleted dans un salon')
+assert((await call('PATCH', `/api/guilds/${g2.id}/members/${c.user.id}`, { role: 'admin' }, a.token)).status === 204, 'Intrus promu admin')
+assert((await call('DELETE', `/api/messages/${mB2.id}`, null, c.token)).status === 204, 'un admin du serveur supprime le message d\'un membre')
+assert((await call('PATCH', `/api/messages/${mA.id}`, { content: 'modéré' }, c.token)).status === 403, 'un admin ne peut pas modifier le message d\'un autre')
+await call('DELETE', `/api/guilds/${g2.id}`, null, a.token)
+
 const d = (await call('POST', '/api/register', { username: 'neuf' + rnd, password: 'motdepasse4', invite: INVITE })).body
 const dConvs = (await call('GET', '/api/conversations', null, d.token)).body
 const dGuilds = (await call('GET', '/api/guilds', null, d.token)).body

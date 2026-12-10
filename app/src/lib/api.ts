@@ -1,6 +1,13 @@
 // Client du serveur Fiscord : REST pour les actions, WebSocket (« gateway ») pour le temps réel.
 export interface User { id: string; username: string; display_name: string }
-export interface Message { id: string; conversation_id: string; author_id: string; content: string; created_at: string }
+export interface Message {
+  id: string; conversation_id: string; author_id: string; content: string; created_at: string
+  /** Chat riche (absents sur un ancien serveur). */
+  edited_at?: string | null; reply_to?: ReplyRef | null; reactions?: Reaction[]
+}
+/** Message cité (contenu tronqué à 120 caractères). */
+export interface ReplyRef { id: string; author_id: string; content: string }
+export interface Reaction { emoji: string; user_ids: string[] }
 export interface Conversation {
   id: string; name: string | null; is_group: boolean; is_default: boolean
   members: User[]; last_message: Message | null; unread: number
@@ -22,6 +29,8 @@ export interface InvitePreview { code: string; guild_id: string; guild_name: str
 export type ServerEvent =
   | { type: 'hello'; user: User; online: string[] }
   | { type: 'message_created'; message: Message }
+  | { type: 'message_updated'; message: Message }
+  | { type: 'message_deleted'; conversation_id: string; message_id: string }
   | { type: 'conversation_created'; conversation: Conversation }
   | { type: 'conversation_removed'; conversation_id: string }
   | { type: 'typing'; conversation_id: string; user_id: string }
@@ -127,8 +136,13 @@ export class Api {
     const q = before ? '?before=' + encodeURIComponent(before) : ''
     return this.req<Message[]>('GET', `/api/conversations/${conv}/messages${q}`)
   }
-  send(conv: string, content: string) {
-    return this.req<Message>('POST', `/api/conversations/${conv}/messages`, { content })
+  send(conv: string, content: string, reply_to_id?: string | null) {
+    return this.req<Message>('POST', `/api/conversations/${conv}/messages`, reply_to_id ? { content, reply_to_id } : { content })
+  }
+  editMessage(id: string, content: string) { return this.req<Message>('PATCH', `/api/messages/${id}`, { content }) }
+  deleteMessage(id: string) { return this.req('DELETE', `/api/messages/${id}`) }
+  react(id: string, emoji: string, on: boolean) {
+    return this.req<Message>(on ? 'PUT' : 'DELETE', `/api/messages/${id}/reactions/${encodeURIComponent(emoji)}`)
   }
 
   // --- serveurs (communautés)

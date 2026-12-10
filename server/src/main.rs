@@ -2,6 +2,7 @@ mod auth;
 mod error;
 mod gateway;
 mod guilds;
+mod messages;
 mod models;
 mod ratelimit;
 mod routes;

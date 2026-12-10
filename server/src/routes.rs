@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/conversations/{id}/read", post(mark_read))
         .route("/api/conversations/{id}/messages", get(list_messages).post(send_message))
         .merge(crate::guilds::router())
+        .merge(crate::messages::router())
 }
 
 pub fn ev(e: &ServerEvent) -> String {
@@ -441,7 +442,7 @@ async fn remove_friend(
 
 // ---------------------------------------------------------------- discussions
 
-async fn is_member(state: &AppState, conv: Uuid, user: Uuid) -> AppResult<bool> {
+pub async fn is_member(state: &AppState, conv: Uuid, user: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2)",
     )
@@ -685,26 +686,28 @@ async fn list_messages(
         return Err(AppError::Forbidden);
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
-    let mut msgs = sqlx::query_as::<_, Message>(
-        "SELECT id, conversation_id, author_id, content, created_at FROM messages
+    let mut msgs = sqlx::query_as::<_, Message>(&format!(
+        "SELECT {} FROM messages
          WHERE conversation_id = $1 AND ($2::timestamptz IS NULL OR created_at < $2)
          ORDER BY created_at DESC, id DESC LIMIT $3",
-    )
+        crate::messages::MSG_COLS
+    ))
     .bind(conv)
     .bind(q.before)
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
     msgs.reverse();
+    crate::messages::hydrate(&state, &mut msgs).await?;
     Ok(Json(msgs))
 }
 
 /// Retire les caractères de contrôle (sauf retour à la ligne / tabulation).
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect::<String>().trim().to_owned()
 }
 
-fn is_blank(s: &str) -> bool {
+pub fn is_blank(s: &str) -> bool {
     s.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
 
@@ -717,26 +720,35 @@ async fn send_message(
     if !state.limiter.check(&format!("msg:{uid}"), 30, Duration::from_secs(10)) {
         return Err(AppError::TooMany);
     }
-    let content = clean(&req.content);
-    if is_blank(&content) {
-        return Err(AppError::BadRequest("message vide".into()));
-    }
-    if content.chars().count() > 4000 {
-        return Err(AppError::BadRequest("4000 caractères maximum".into()));
-    }
+    let content = crate::messages::check_content(&req.content)?;
     if !is_member(&state, conv, uid).await? {
         return Err(AppError::Forbidden);
     }
-    let msg = sqlx::query_as::<_, Message>(
-        "INSERT INTO messages (id, conversation_id, author_id, content) VALUES ($1, $2, $3, $4)
-         RETURNING id, conversation_id, author_id, content, created_at",
-    )
+    // On ne répond qu'à un message de la même discussion.
+    if let Some(r) = req.reply_to_id {
+        let same: Option<Uuid> = sqlx::query_scalar("SELECT conversation_id FROM messages WHERE id = $1")
+            .bind(r)
+            .fetch_optional(&state.db)
+            .await?;
+        if same != Some(conv) {
+            return Err(AppError::BadRequest("le message cité est introuvable dans cette discussion".into()));
+        }
+    }
+    let mut msg = sqlx::query_as::<_, Message>(&format!(
+        "INSERT INTO messages (id, conversation_id, author_id, content, reply_to_id) VALUES ($1, $2, $3, $4, $5)
+         RETURNING {}",
+        crate::messages::MSG_COLS
+    ))
     .bind(Uuid::new_v4())
     .bind(conv)
     .bind(uid)
     .bind(&content)
+    .bind(req.reply_to_id)
     .fetch_one(&state.db)
     .await?;
+    if msg.reply_to_id.is_some() {
+        crate::messages::hydrate(&state, std::slice::from_mut(&mut msg)).await?;
+    }
     // Envoyer un message = avoir lu la discussion.
     sqlx::query("UPDATE conversation_members SET last_read_at = $3 WHERE conversation_id = $1 AND user_id = $2")
         .bind(conv)

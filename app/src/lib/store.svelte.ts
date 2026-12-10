@@ -3,6 +3,7 @@ import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversatio
 import { THEMES, toCode, type Theme } from './theme'
 import { load, loadRaw, save, PAL } from './util'
 import { ding, notify, askPermission } from './notify'
+import { mentions } from './rich'
 
 export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
 export type Status = 'on' | 'away' | 'dnd'
@@ -204,7 +205,11 @@ class Store {
         for (const id of keep) {
           const fresh = await this.api.messages(id)
           const list = this.msgs[id] ?? []
-          for (const m of fresh) insertSorted(list, m)
+          // Chat riche : ce qui a été modifié ou supprimé pendant la coupure est remis à jour.
+          const ids = new Set(fresh.map((m) => m.id))
+          const from = fresh[0]?.created_at
+          for (let i = list.length - 1; i >= 0; i--) if (from && list[i].created_at >= from && !ids.has(list[i].id)) list.splice(i, 1)
+          for (const m of fresh) if (!insertSorted(list, m)) list[list.findIndex((x) => x.id === m.id)] = m
           this.msgs[id] = list
         }
         const a = this.activeConv
@@ -279,11 +284,44 @@ class Store {
     return true
   }
 
-  async send(text: string, conv = this.activeConv) {
+  async send(text: string, conv = this.activeConv, replyTo?: string | null) {
     if (!conv) return
-    const m = await this.api.send(conv, text)
+    const m = await this.api.send(conv, text, replyTo)
     // On l'affiche tout de suite, même si le temps réel est coupé (le doublon est ignoré).
     this.addMessage(m, true)
+  }
+
+  // ---------- chat riche : modifier, supprimer, réagir
+  async editMessage(id: string, content: string) { this.putMessage(await this.api.editMessage(id, content)) }
+  async deleteMessage(m: Message) {
+    await this.api.deleteMessage(m.id)
+    this.dropMessage(m.conversation_id, m.id)
+  }
+  async toggleReaction(m: Message, emoji: string) {
+    const on = !m.reactions?.some((r) => r.emoji === emoji && this.me && r.user_ids.includes(this.me.id))
+    this.putMessage(await this.api.react(m.id, emoji, on))
+  }
+  /** Mentionné (@monpseudo) dans ce texte ? */
+  mentionsMe(text: string) { return mentions(text, this.me?.username) }
+
+  /** Remplace un message déjà connu (modifié ou réactions changées). */
+  private putMessage(m: Message) {
+    const list = this.msgs[m.conversation_id]
+    const i = list?.findIndex((x) => x.id === m.id) ?? -1
+    if (list && i >= 0) list[i] = m
+    const c = this.convs.find((x) => x.id === m.conversation_id)
+    if (c?.last_message?.id === m.id) c.last_message = m
+  }
+
+  private dropMessage(conv: string, id: string) {
+    const list = this.msgs[conv]
+    if (list) {
+      const i = list.findIndex((x) => x.id === id)
+      if (i >= 0) list.splice(i, 1)
+      for (const x of list) if (x.reply_to?.id === id) x.reply_to = null
+    }
+    const c = this.convs.find((x) => x.id === conv)
+    if (c?.last_message?.id === id) c.last_message = list?.[list.length - 1] ?? null
   }
 
   sendTyping() {
@@ -330,9 +368,13 @@ class Store {
     if (i < 0) {
       const ch = this.channelOf(m.conversation_id)
       if (!ch) { this.reload(); return }
-      // Salon de serveur : pas de son ni de notification pour chaque message (comme Discord).
+      // Salon de serveur : pas de son ni de notification pour chaque message (comme Discord),
+      // sauf si on me mentionne (@monpseudo).
       if (watching) this.markRead(m.conversation_id)
-      else if (!fromMe) ch.unread = (ch.unread || 0) + 1
+      else if (!fromMe) {
+        ch.unread = (ch.unread || 0) + 1
+        if (this.mentionsMe(m.content)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
+      }
       return
     }
     const c = this.convs[i]
@@ -345,12 +387,15 @@ class Store {
   }
 
   private signal(c: Conversation, m: Message) {
+    const who = this.user(m.author_id)?.display_name ?? 'Quelqu\'un'
+    this.ping(c.is_group ? `${who} · ${this.convName(c)}` : who, m.content)
+  }
+
+  /** Son + notification système (si l'app est en arrière-plan). */
+  private ping(title: string, body: string) {
     if (this.status === 'dnd') return
     if (this.prefs.sounds) ding()
-    if (this.prefs.notifs && !this.visible) {
-      const who = this.user(m.author_id)?.display_name ?? 'Quelqu\'un'
-      notify(c.is_group ? `${who} · ${this.convName(c)}` : who, m.content.slice(0, 140))
-    }
+    if (this.prefs.notifs && !this.visible) notify(title, body.slice(0, 140))
   }
 
   private onEvent(e: ServerEvent) {
@@ -364,6 +409,12 @@ class Store {
         break
       case 'message_created':
         this.addMessage(e.message)
+        break
+      case 'message_updated':
+        this.putMessage(e.message)
+        break
+      case 'message_deleted':
+        this.dropMessage(e.conversation_id, e.message_id)
         break
       case 'conversation_created':
         this.upsertConv(e.conversation)

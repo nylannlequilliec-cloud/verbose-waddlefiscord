@@ -87,6 +87,8 @@ pub enum Action {
     ManageInvites,
     /// Voir la liste des bannis, débannir.
     ManageBans,
+    /// Supprimer les messages des autres dans les salons.
+    ManageMessages,
     /// Expulser / bannir quelqu'un qui a ce rôle.
     Moderate(Role),
     /// Nommer / retirer des admins, transférer la propriété.
@@ -100,7 +102,11 @@ pub fn can(role: Role, action: Action) -> bool {
     match action {
         Action::Invite => true,
         Action::Leave => role != Role::Owner,
-        Action::ManageChannels | Action::RenameGuild | Action::ManageInvites | Action::ManageBans => {
+        Action::ManageChannels
+        | Action::RenameGuild
+        | Action::ManageInvites
+        | Action::ManageBans
+        | Action::ManageMessages => {
             role >= Role::Admin
         }
         // Admin > membre, propriétaire > admin ; personne ne touche au propriétaire.

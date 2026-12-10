@@ -16,6 +16,32 @@ pub struct Message {
     pub author_id: Uuid,
     pub content: String,
     pub created_at: DateTime<Utc>,
+    /// Date de la dernière modification (null si jamais modifié).
+    #[sqlx(default)]
+    pub edited_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub reply_to_id: Option<Uuid>,
+    /// Message auquel celui-ci répond (rempli par `messages::hydrate`).
+    #[sqlx(skip)]
+    pub reply_to: Option<ReplyRef>,
+    /// Réactions groupées par emoji (remplies par `messages::hydrate`).
+    #[sqlx(skip)]
+    pub reactions: Vec<ReactionGroup>,
+}
+
+/// Aperçu du message cité dans une réponse (contenu tronqué à 120 caractères).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ReplyRef {
+    pub id: Uuid,
+    pub author_id: Uuid,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReactionGroup {
+    pub emoji: String,
+    pub user_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +131,9 @@ pub struct CreateConversationReq {
 #[derive(Deserialize)]
 pub struct SendMessageReq {
     pub content: String,
+    /// Répondre à un message de la même discussion.
+    #[serde(default)]
+    pub reply_to_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +148,9 @@ pub struct HistoryQuery {
 pub enum ServerEvent<'a> {
     Hello { user: &'a User, online: Vec<Uuid> },
     MessageCreated { message: &'a Message },
+    /// Message modifié ou réactions changées : message complet.
+    MessageUpdated { message: &'a Message },
+    MessageDeleted { conversation_id: Uuid, message_id: Uuid },
     ConversationCreated { conversation: &'a Conversation },
     Typing { conversation_id: Uuid, user_id: Uuid },
     Presence { user_id: Uuid, online: bool },
