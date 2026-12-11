@@ -48,6 +48,11 @@
     return (ql ? all.filter((r) => r.name.toLowerCase().includes(ql)) : all.slice(0, 6)).slice(0, 12)
   })
   const myName = $derived(app.me?.display_name ?? 'Toi')
+  // Onglet actif de chaque barre : le rectangle de couleur glisse jusqu'à lui (-1 = aucun).
+  const mainIdx = $derived(app.screen === 'dis' ? 0 : app.screen === 'con' ? 1 : app.screen === 'com' ? 2 : -1)
+  const altIdx = $derived(app.screen === 'ami' ? 0 : app.screen === 'set' ? (app.setTab === 'profil' ? 1 : 2) : -1)
+  // Pastille sur le bouton de bascule : il se passe quelque chose sur la barre cachée.
+  const hiddenNews = $derived(app.alt ? app.totalUnread + app.missedN > 0 : app.friends.incoming.length > 0)
   let qIn = $state<HTMLInputElement>()
   // Recherche ouverte : le curseur est tout de suite dans le champ.
   $effect(() => { if (app.search) { q = ''; setTimeout(() => qIn?.focus(), 30) } })
@@ -72,11 +77,14 @@
 <header data-tauri-drag-region style="position:relative;height:64px;flex-shrink:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding:0 20px;background:var(--nav-bg,var(--surface));border-bottom:1px solid var(--border);z-index:12;transition:background .4s">
   <nav data-tauri-drag-region aria-label="Navigation principale" class="stack" style="perspective:600px">
     <div data-tauri-drag-region class="grp hg" class:hide={app.alt} inert={app.alt}>
+      <span class="ind" class:off={mainIdx < 0} style="--i:{Math.max(0, mainIdx)}" aria-hidden="true">{#key mainIdx}<i></i>{/key}</span>
       <button class="tab" class:on={app.screen === 'dis'} aria-current={app.screen === 'dis' ? 'page' : undefined} onclick={() => app.go('dis')} aria-label="Discussion{app.totalUnread ? `, ${app.totalUnread} non lus` : ''}" title="Discussion"><Icon name="chat" size={22} />{#if app.totalUnread}<span class="badge">{app.totalUnread > 99 ? '99+' : app.totalUnread}</span>{/if}</button>
-      <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Amis et appels{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Amis & appels"><Icon name="users" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
+      <button class="tab" class:on={app.screen === 'con'} aria-current={app.screen === 'con' ? 'page' : undefined} onclick={() => app.go('con')} aria-label="Appels{app.missedN ? `, ${app.missedN} appels manqués` : ''}" title="Appels"><Icon name="phone" size={22} />{#if app.missedN}<span class="badge">{app.missedN}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'com'} onclick={() => app.go('com')} aria-label="Communautés{app.guildUnread ? ', non lu' : ''}" aria-current={app.screen === 'com' ? 'page' : undefined} title="Communautés"><Icon name="coms" size={22} />{#if app.guildUnread && app.screen !== 'com'}<span class="badge" style="min-width:12px;height:12px;padding:0;top:2px;right:2px"></span>{/if}</button>
     </div>
-    <div data-tauri-drag-region class="grp hg" class:hide={!app.alt} inert={!app.alt} style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    <div data-tauri-drag-region class="grp hg" class:hide={!app.alt} inert={!app.alt}>
+      <span class="ind" class:off={altIdx < 0} style="--i:{Math.max(0, altIdx)}" aria-hidden="true">{#key altIdx}<i></i>{/key}</span>
+      <button class="tab" class:on={app.screen === 'ami'} aria-current={app.screen === 'ami' ? 'page' : undefined} onclick={() => app.go('ami')} aria-label="Amis{app.friends.incoming.length ? `, ${app.friends.incoming.length} demandes d'ami` : ''}" title="Amis"><Icon name="users" size={22} />{#if app.friends.incoming.length}<span class="badge">{app.friends.incoming.length}</span>{/if}</button>
       <button class="tab" class:on={app.screen === 'set' && app.setTab === 'profil'} aria-current={app.screen === 'set' && app.setTab === 'profil' ? 'page' : undefined} onclick={() => app.openSettings('profil')} aria-label="Mon profil" title="Mon profil"><Icon name="user" size={22} /></button>
       <button class="tab" class:on={app.screen === 'set' && app.setTab !== 'profil'} aria-current={app.screen === 'set' && app.setTab !== 'profil' ? 'page' : undefined} onclick={() => app.openSettings(app.setTab === 'profil' ? 'apparence' : app.setTab)} aria-label="Paramètres" title="Paramètres"><Icon name="gear" size={22} /></button>
     </div>
@@ -92,6 +100,7 @@
     <button class="nb" class:on={app.search} onclick={() => { app.search = !app.search; app.prof = false }} aria-label="Rechercher" title="Rechercher"><Icon name="search" sw={2.2} /></button>
     <button class="nb" onclick={() => (app.alt = !app.alt)} aria-label="Passer à la 2e navbar" title="Passer à la 2e navbar" style="border:1px solid var(--border)">
       <Icon name="swap" cls={'swap' + (app.alt ? ' alt' : '')} />
+      {#if hiddenNews}<span class="badge" style="min-width:10px;height:10px;padding:0;top:3px;right:3px"></span>{/if}
     </button>
     <button class="nb" onclick={() => { app.prof = !app.prof; app.search = false }} aria-label="Profil et statut" title="Profil">
       <Avatar name={myName} seed={app.me?.id ?? myName} id={app.me?.id} size={34} font={13} dot={STATUS[app.statusOf(app.me?.id)][0]} />
@@ -101,6 +110,20 @@
 </header>
 
 <style>
+  /* Rectangle de l'onglet actif : il glisse d'un onglet à l'autre et s'étire pendant le trajet. */
+  .grp{position:relative}
+  .ind{position:absolute;left:0;top:50%;height:46px;margin-top:-23px;width:calc((100% - 12px) / 3);transform:translateX(calc(var(--i) * (100% + 6px)));transition:transform calc(.55s*var(--spd)) var(--ease),opacity calc(.25s*var(--spd));display:grid;place-items:center;pointer-events:none;z-index:0}
+  .ind.off{opacity:0}
+  .ind i{display:block;width:min(150px,calc(100% - 6px));height:100%;border-radius:12px;background:var(--accent);box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 35%,transparent);animation:stretch calc(.55s*var(--spd)) var(--ease)}
+  :global(.agrad) .ind i{background:var(--accent-bg)}
+  @keyframes stretch{0%{transform:scaleX(.8)}35%{transform:scaleX(1.3) scaleY(.88)}70%{transform:scaleX(.96) scaleY(1.03)}100%{transform:none}}
+  header .grp .tab{z-index:1;min-width:150px;height:46px;border-radius:12px}
+  header .grp .tab.on,header .grp .tab.on:hover{background:transparent!important}
+  @media (max-width:760px){
+    .ind{height:40px;margin-top:-20px}
+    .ind i{width:calc(100% - 2px);border-radius:11px}
+    header .grp .tab{min-width:56px;height:40px;border-radius:11px}
+  }
   .upd{background:#2f9e5c!important;color:#fff!important;animation:ringp 2s infinite}
   .upd:hover{transform:scale(1.08)}
   :global(:root.idle) .upd{animation-play-state:paused}

@@ -1,5 +1,5 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
-import { Api, ApiError, Gateway, normalizeServer, type Channel, type ChannelPatch, type Conversation, type Friends, type Guild, type GuildEmoji, type GuildPatch, type Member, type MemberPatch, type Message, type RolePatch, type ServerEvent, type User, type VoiceState } from './api'
+import { Api, ApiError, Gateway, normalizeServer, type Channel, type ChannelPatch, type Conversation, type Friends, type Guild, type GuildEmoji, type GuildPatch, type Member, type MemberPatch, type Message, type RolePatch, type ServerEvent, type User, type VoiceState, type CallLog } from './api'
 import { P, canC, chanPerms, has, timedOut, topColor } from './perms'
 import { THEMES, toCode, DEFAULT_GRAD, type Theme, type Grad } from './theme'
 import { STATUS, type PresenceStatus, type ShownStatus, type CustomStatus, type Profile, type ProfilePatch } from './profile'
@@ -12,7 +12,7 @@ import { mentions } from './rich'
 import { invoke } from '@tauri-apps/api/core'
 import { desktop, setCloseToTray, setGlobalPtt, onGlobalPtt, onWindowFocus, showUnread, hideShareBar } from './desktop'
 
-export type Screen = 'dis' | 'con' | 'com' | 'pro' | 'set'
+export type Screen = 'dis' | 'con' | 'com' | 'ami' | 'pro' | 'set'
 export type Status = PresenceStatus
 /** Bruit du micro : RNNoise (WASM), celui du navigateur, ou rien. */
 export type NoiseMode = 'rnnoise' | 'browser' | 'off'
@@ -210,6 +210,13 @@ class Store {
   look = $state(load('look', DEFAULT_LOOK))
   folders = $state<Folder[]>([])
   favs = $state<Record<string, boolean>>({})
+  /** Derniers appels (null = pas encore chargés). */
+  calls = $state<CallLog[] | null>(null)
+  /** Date du dernier passage sur l'écran Appels : les appels manqués plus récents font un badge. */
+  callsSeen = $state(0)
+  private callsT: ReturnType<typeof setTimeout> | undefined
+  /** Onglet de l'écran Amis (gardé entre deux visites). */
+  friendTab = $state<'online' | 'all' | 'pending' | 'blocked' | 'add'>((localStorage.getItem('fiscord.ftab') as 'online') || 'online')
 
   private api = new Api(this.server, this.token)
   private gw: Gateway | null = null
@@ -264,6 +271,7 @@ class Store {
       })
       $effect(() => { if (this.me) save('folders.' + this.me.id, this.folders) })
       $effect(() => { if (this.me) save('favs.' + this.me.id, this.favs) })
+      $effect(() => { if (this.me) save('callsSeen.' + this.me.id, this.callsSeen) })
       $effect(() => { localStorage.setItem('fiscord.status', this.status) })
       $effect(() => save('uvol', this.userVol))
       // Non-lus : titre « (3) Fiscord » et pastille sur l'icône de la barre des tâches.
@@ -322,6 +330,8 @@ class Store {
         if (this.card) { this.card = null; history.pushState({ screen: this.screen }, ''); return }
         if (this.search || this.prof) { this.search = false; this.prof = false; history.pushState({ screen: this.screen }, ''); return }
         const s = (e.state?.screen as Screen) ?? 'dis'
+        this.alt = s === 'ami' || s === 'set'
+        if (s === 'con' && this.screen !== 'con') this.loadCalls()
         this.screen = s
       })
     }
@@ -477,6 +487,7 @@ class Store {
     this.me = me
     this.folders = loadRaw('folders.' + me.id, [])
     this.favs = loadRaw('favs.' + me.id, {})
+    this.callsSeen = loadRaw('callsSeen.' + me.id, 0)
     this.look = load('look.' + me.id, { ...DEFAULT_LOOK })
     this.adoptMe(me)
     this.myLocal = loadRaw('profile.' + me.id, null) ?? {}
@@ -492,6 +503,7 @@ class Store {
     // Avec le cache, on connaît déjà le salon ouvert : ses messages partent aussi dans ce même aller-retour.
     const first = [...new Set([this.conv, this.currentChannel?.conversation_id].filter(Boolean) as string[])]
     await Promise.all([this.reload(), ...first.map((id) => this.fetchMsgs(id))])
+    this.loadCalls()
     if (!this.conv || !this.convs.some((c) => c.id === this.conv)) this.conv = this.convs[0]?.id ?? null
     // Pas d'attente ici : le chat affiche son squelette le temps que ses messages arrivent.
     if (this.conv) void this.openConv(this.conv)
@@ -609,6 +621,9 @@ class Store {
     this.token = null
     this.me = null
     this.convs = []
+    this.calls = null
+    this.callsSeen = 0
+    clearTimeout(this.callsT)
     this.msgs = {}
     this.users = []
     this.guilds = []
@@ -910,6 +925,8 @@ class Store {
         if (this.ring?.conv === e.room_id && (!e.user_ids.length || (this.me && e.user_ids.includes(this.me.id)))) this.dismissRing()
         // J'appelais : quelqu'un a décroché.
         if (this.outgoing?.room === e.room_id && e.user_ids.some((u) => u !== this.me?.id)) this.stopOutgoing()
+        // Appel de discussion qui commence ou finit : l'historique a changé.
+        if (e.kind === 'conv' && this.calls) this.loadCalls(true)
         break
       }
       case 'voice_ended': {
@@ -938,11 +955,36 @@ class Store {
     }
   }
 
+  // ---------- appels récents
+  /** Charge les derniers appels (soon : regroupe les rafales d'événements). */
+  loadCalls(soon = false) {
+    clearTimeout(this.callsT)
+    const run = async () => {
+      try { this.calls = await this.api.calls() } catch { if (!this.calls) this.calls = [] }
+    }
+    if (soon) { this.callsT = setTimeout(run, 600); return Promise.resolve() }
+    return run()
+  }
+  /** Appel manqué : quelqu'un d'autre a appelé, l'appel est fini et je n'y suis jamais entré. */
+  isMissed(c: CallLog) { return !!c.ended_at && c.started_by !== this.me?.id && !c.participants.includes(this.me?.id ?? '') }
+  missedN = $derived((this.calls ?? []).filter((c) => this.isMissed(c) && Date.parse(c.started_at) > this.callsSeen).length)
+  /** Rappelle (ou rejoint) la discussion d'un appel passé. */
+  async callBack(c: CallLog) {
+    if (!this.convs.some((x) => x.id === c.conversation_id)) { this.toast('Cette discussion n\'existe plus'); return }
+    // Comme un appel lancé depuis un contact : on ouvre la discussion pour voir l'appel.
+    this.go('dis')
+    void this.openConv(c.conversation_id)
+    await this.joinCall(c.conversation_id)
+  }
+
   // ---------- navigation
   go(s: Screen) {
     // Une seule place pour tous les réglages : « Profil » = Paramètres > Mon profil.
     if (s === 'pro') { this.setTab = 'profil'; s = 'set' }
     if (s !== this.screen) history.pushState({ screen: s }, '')
+    // La barre affichée suit l'écran : Amis, Profil et Paramètres sont sur la 2e barre.
+    this.alt = s === 'ami' || s === 'set'
+    if (s === 'con' && this.screen !== 'con') this.loadCalls()
     this.screen = s
     this.search = false
     this.prof = false
@@ -1263,7 +1305,7 @@ class Store {
   async openDm(userId: string) {
     const c = this.convs.find((x) => !x.is_group && x.members.some((m) => m.id === userId))
     if (c) { this.go('dis'); await this.openConv(c.id); return }
-    try { await this.startConversation([userId]) } catch (x) { this.go('con'); this.toast((x as Error).message) }
+    try { await this.startConversation([userId]) } catch (x) { this.go('ami'); this.toast((x as Error).message) }
   }
 
   // ---------- voix : traitement du micro (lot 2)

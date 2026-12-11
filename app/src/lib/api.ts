@@ -91,6 +91,8 @@ export type ServerEvent =
   | { type: 'pong' }
 
 /** Qui est dans quel appel (discussion ou salon vocal). */
+/** Un appel de discussion passé ou en cours (« Derniers appels »). */
+export type CallLog = { id: string; conversation_id: string; started_by: string; started_at: string; ended_at: string | null; participants: string[] }
 export interface VoiceState { room_id: string; kind: 'conv' | 'channel'; user_ids: string[] }
 export interface VoiceTicket { url: string; token: string; room_id: string; kind: 'conv' | 'channel' }
 
@@ -254,6 +256,7 @@ export class Api {
   voiceJoin(room_id: string, ring = true) { return this.req<VoiceTicket>('POST', '/api/voice/join', { room_id, ring }) }
   voiceLeave() { return this.req('POST', '/api/voice/leave') }
   voiceStates() { return this.req<VoiceState[]>('GET', '/api/voice/states') }
+  calls(limit = 40) { return this.req<CallLog[]>('GET', `/api/calls?limit=${limit}`) }
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')

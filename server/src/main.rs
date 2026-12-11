@@ -76,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let db = PgPoolOptions::new().max_connections(10).connect(&database_url).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
+    voice::close_open_calls(&db).await;
 
     let limiter = Arc::new(ratelimit::RateLimiter::default());
     {

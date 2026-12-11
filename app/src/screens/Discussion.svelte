@@ -122,13 +122,13 @@
           <div aria-hidden="true" style="width:84px;height:84px;border-radius:26px;background:var(--surface2);display:grid;place-items:center;color:var(--accent)"><Icon name="chat" size={40} /></div>
           {#if app.friends.friends.length}
             <h1 style="margin:0;font:700 22px 'Space Grotesk',sans-serif">Aucune discussion</h1>
-            <p style="margin:0;color:var(--muted);font-size:14px;line-height:1.5">Choisis un ou plusieurs amis dans l'onglet Amis, puis « Discuter » ou « Groupe ».</p>
+            <p style="margin:0;color:var(--muted);font-size:14px;line-height:1.5">Coche un ou plusieurs contacts dans l'onglet Appels, puis « Message » ou « Groupe ».</p>
             <button class="btn" onclick={() => app.go('con')} style="background:var(--accent);color:var(--on-accent)">Démarrer une discussion</button>
           {:else}
           <h1 style="margin:0;font:700 22px 'Space Grotesk',sans-serif">T'as personne pour l'instant</h1>
           <p style="margin:0;color:var(--muted);font-size:14px;line-height:1.5">Ajoute un ami avec son pseudo, ou donne-lui le tien. Dès qu'il accepte, vous pourrez discuter ici.</p>
           <button class="btn" onclick={copyMe} style="background:var(--surface2);color:var(--text);font-family:'JetBrains Mono',monospace">{copied ? 'Copié !' : '@' + (app.me?.username ?? '') + ' · copier'}</button>
-          <button class="btn" onclick={() => app.go('con')} style="background:var(--accent);color:var(--on-accent)">Ajouter un ami</button>
+          <button class="btn" onclick={() => { app.friendTab = 'add'; app.go('ami') }} style="background:var(--accent);color:var(--on-accent)">Ajouter un ami</button>
           {/if}
         </div>
       {/if}

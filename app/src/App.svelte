@@ -15,7 +15,8 @@
   import { updater } from './lib/update.svelte'
   import Login from './components/Login.svelte'
   import Discussion from './screens/Discussion.svelte'
-  import Contacts from './screens/Contacts.svelte'
+  import Appels from './screens/Appels.svelte'
+  import Amis from './screens/Amis.svelte'
   import Communautes from './screens/Communautes.svelte'
 
   import Skeleton from './components/Skeleton.svelte'
@@ -91,7 +92,8 @@
     <main class="main" class:fill={app.screen === 'dis' || (app.screen === 'com' && app.guilds.length > 0)} style="flex:1;min-height:0;overflow:auto;padding:16px 16px 100px;position:relative;zoom:{app.prefs.scale / 100}">
       {#key app.screen}
         {#if app.screen === 'dis'}<Discussion />
-        {:else if app.screen === 'con'}<Contacts />
+        {:else if app.screen === 'con'}<Appels />
+        {:else if app.screen === 'ami'}<Amis />
         {:else if app.screen === 'com'}<Communautes />
         {:else if settingsMod}<settingsMod.default />{:else}<div class="card flat" style="max-width:900px;margin:0 auto;padding:20px"><Skeleton kind="page" n={7} label="Chargement des paramètres" /></div>{/if}
       {/key}

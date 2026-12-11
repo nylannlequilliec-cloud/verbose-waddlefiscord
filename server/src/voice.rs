@@ -12,7 +12,7 @@
 //! il le retire aussi de LiveKit (API RoomService) et lui envoie `voice_ended`.
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/voice/join", post(join))
         .route("/api/voice/leave", post(leave))
         .route("/api/voice/states", get(states))
+        .route("/api/calls", get(recent_calls))
         .route("/api/livekit/webhook", post(webhook))
 }
 
@@ -222,8 +223,45 @@ pub fn participants(state: &AppState, room: Uuid) -> Vec<Uuid> {
 
 async fn broadcast(state: &AppState, room: &VoiceRoom) {
     let user_ids = participants(state, room.id);
+    log_call(state, room, &user_ids).await;
     let e = ev(&ServerEvent::VoiceState { room_id: room.id, kind: kind(room), user_ids: &user_ids });
     state.send_to_users(&audience(state, room).await, &e);
+}
+
+/// Tient à jour le journal des appels de discussion (pas les salons vocaux de serveur) :
+/// le premier arrivé ouvre l'appel, chaque arrivant s'ajoute aux participants, le dernier qui part le ferme.
+/// Appelé avant d'envoyer `voice_state`, pour que les apps qui rechargent l'historique le voient déjà à jour.
+async fn log_call(state: &AppState, room: &VoiceRoom, now_in: &[Uuid]) {
+    if room.guild.is_some() {
+        return;
+    }
+    let r = if now_in.is_empty() {
+        sqlx::query("UPDATE calls SET ended_at = now() WHERE conversation_id = $1 AND ended_at IS NULL")
+            .bind(room.id)
+            .execute(&state.db)
+            .await
+    } else {
+        sqlx::query(
+            "INSERT INTO calls (conversation_id, started_by, participants) VALUES ($1, $2, $3) \
+             ON CONFLICT (conversation_id) WHERE ended_at IS NULL \
+             DO UPDATE SET participants = ARRAY(SELECT DISTINCT unnest(calls.participants || EXCLUDED.participants))",
+        )
+        .bind(room.id)
+        .bind(now_in[0])
+        .bind(now_in)
+        .execute(&state.db)
+        .await
+    };
+    if let Err(e) = r {
+        tracing::warn!("journal des appels : {e}");
+    }
+}
+
+/// Au démarrage, plus personne n'est en appel (l'état est en mémoire) : on ferme les appels restés ouverts.
+pub async fn close_open_calls(db: &sqlx::PgPool) {
+    if let Err(e) = sqlx::query("UPDATE calls SET ended_at = now() WHERE ended_at IS NULL").execute(db).await {
+        tracing::warn!("journal des appels : {e}");
+    }
 }
 
 fn send_ended(state: &AppState, user: Uuid, room_id: Uuid, reason: End) {
@@ -468,6 +506,36 @@ async fn leave(State(state): State<AppState>, AuthUser(me): AuthUser, body: Byte
         broadcast(&state, &e.room).await;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct CallsQuery {
+    limit: Option<i64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct CallOut {
+    id: Uuid,
+    conversation_id: Uuid,
+    started_by: Uuid,
+    started_at: chrono::DateTime<chrono::Utc>,
+    ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    participants: Vec<Uuid>,
+}
+
+/// Mes derniers appels (discussions dont je fais partie), du plus récent au plus ancien.
+async fn recent_calls(State(state): State<AppState>, AuthUser(me): AuthUser, Query(q): Query<CallsQuery>) -> AppResult<Json<Vec<CallOut>>> {
+    let limit = q.limit.unwrap_or(40).clamp(1, 100);
+    let rows: Vec<CallOut> = sqlx::query_as(
+        "SELECT c.id, c.conversation_id, c.started_by, c.started_at, c.ended_at, c.participants \
+         FROM calls c JOIN conversation_members m ON m.conversation_id = c.conversation_id AND m.user_id = $1 \
+         ORDER BY c.started_at DESC LIMIT $2",
+    )
+    .bind(me)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
 }
 
 /// Tous les appels en cours que je peux voir (mes discussions + salons vocaux de mes serveurs).

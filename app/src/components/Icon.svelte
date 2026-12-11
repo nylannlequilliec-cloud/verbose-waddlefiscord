@@ -43,6 +43,9 @@
   {:else if name === 'micoff'}<rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16" />
   {:else if name === 'image'}<rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" />
   {:else if name === 'list'}<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
+  {:else if name === 'callin'}<path d="M17 7 7 17M7 9v8h8" />
+  {:else if name === 'callout'}<path d="M7 17 17 7M9 7h8v8" />
+  {:else if name === 'callmiss'}<path d="m4 7 6 6 4-4 6 6M20 10v5h-5" />
   {:else if name === 'grip'}<circle cx="9" cy="6" r="1.2" /><circle cx="15" cy="6" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="18" r="1.2" /><circle cx="15" cy="18" r="1.2" />
   {/if}
 </svg>
