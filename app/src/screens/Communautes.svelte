@@ -1,27 +1,29 @@
 <script lang="ts">
-  // Serveurs (communautés) façon Discord : rangée d'icônes en haut, salons, discussion, membres.
+  // Serveurs (communautés) façon Discord : rangée d'icônes en haut, salons rangés par catégories,
+  // discussion, membres groupés par rôle. Les réglages s'ouvrent en plein écran (ServerSettings).
   import { app, touch } from '../lib/store.svelte'
   import Icon from '../components/Icon.svelte'
   import Avatar from '../components/Avatar.svelte'
   import ChatPanel from '../components/ChatPanel.svelte'
   import CallView from '../components/CallView.svelte'
+  import MemberMenu from '../components/MemberMenu.svelte'
+  import Pins from '../components/Pins.svelte'
   import { ini, col } from '../lib/util'
   import { copyText } from '../lib/notify'
-  import Confirm from '../components/Confirm.svelte'
   import Skeleton from '../components/Skeleton.svelte'
-  import { ask } from '../lib/ui-helpers.svelte'
-  import type { Member, Invite, User, Role } from '../lib/api'
+  import { layer, fitY } from '../lib/ui-helpers.svelte'
+  import { P, canC, canG, timedOut } from '../lib/perms'
+  import type { Channel, Invite, InvitePreview, Member } from '../lib/api'
 
-  type Panel = '' | 'new' | 'invite' | 'settings' | 'channel'
+  type Panel = '' | 'new' | 'invite' | 'create'
   let panel = $state<Panel>('')
   let showMembers = $state(!touch && typeof innerWidth !== 'undefined' && innerWidth > 1100)
   let err = $state('')
-  let info = $state('')
 
   // création / rejoindre
   let newName = $state('')
   let joinCode = $state('')
-  let preview = $state<{ code: string; guild_name: string; member_count: number; already_member: boolean } | null>(null)
+  let preview = $state<InvitePreview | null>(null)
   let busy = $state(false)
 
   // invitation
@@ -30,52 +32,119 @@
   let sentTo = $state<Record<string, boolean>>({})
   let copied = $state(false)
 
-  // réglages
-  let rename = $state('')
+  // nouveau salon
   let chName = $state('')
-  let chKind = $state<'text' | 'voice'>('text')
-  let chEdit = $state<{ id: string; name: string; topic: string } | null>(null)
-  let confirmDel = $state('')
-  let confirmLeave = $state(false)
-  let bans = $state<User[]>([])
+  let chKind = $state<'text' | 'voice' | 'category'>('text')
+  let chParent = $state('')
+  let chPrivate = $state(false)
 
-  // membres
-  let members = $state<Member[]>([])
-  /** Serveur dont la liste de membres est affichée (sinon : squelette). */
-  let membersOf = $state<string | null>(null)
-  let memberMenu = $state<string | null>(null)
+  // membres et menus
+  let memberMenu = $state<{ gid: string; uid: string; x: number; y: number } | null>(null)
+  let pinsOpen = $state(false)
 
   const g = $derived(app.currentGuild)
   const ch = $derived(app.currentChannel)
-  const isAdmin = $derived(g?.my_role === 'owner' || g?.my_role === 'admin')
-  const isOwner = $derived(g?.my_role === 'owner')
-  const textChans = $derived(g?.channels.filter((c) => c.kind === 'text') ?? [])
+  const canManageCh = $derived(canG(g, P.MANAGE_CHANNELS))
+  const canSettings = $derived(canG(g, P.MANAGE_CHANNELS) || canG(g, P.MANAGE_ROLES))
+  const canInvite = $derived(canG(g, P.CREATE_INVITE))
+  const members = $derived(g ? app.guildMembers[g.id] : undefined)
+
+  // ---------- salons rangés par catégorie
+  const ORDER = { text: 0, voice: 1, category: 2 } as const
+  const byPos = (a: Channel, b: Channel) => ORDER[a.kind] - ORDER[b.kind] || a.position - b.position || a.name.localeCompare(b.name)
+  const tree = $derived.by(() => {
+    const all = g?.channels ?? []
+    const cats = all.filter((c) => c.kind === 'category').sort((a, b) => a.position - b.position)
+    const ids = new Set(cats.map((c) => c.id))
+    const loose = all.filter((c) => c.kind !== 'category' && (!c.parent_id || !ids.has(c.parent_id))).sort(byPos)
+    return { loose, cats: cats.map((k) => ({ cat: k, kids: all.filter((c) => c.parent_id === k.id && c.kind !== 'category').sort(byPos) })) }
+  })
   const voiceChans = $derived(g?.channels.filter((c) => c.kind === 'voice') ?? [])
   /** Je suis dans un salon vocal de ce serveur : on montre l'appel au-dessus du salon texte. */
   const myVoice = $derived(app.inCall ? voiceChans.find((c) => c.id === app.callConv) : undefined)
-  const ROLE: Record<Role, string> = { owner: 'Propriétaire', admin: 'Admin', member: 'Membre' }
-  const AGES: [number | null, string][] = [[3600, '1 heure'], [86400, '1 jour'], [7 * 86400, '7 jours'], [null, 'Jamais']]
+  let folded = $state<Record<string, boolean>>(JSON.parse(localStorage.getItem('fiscord.cats') || '{}'))
+  $effect(() => { localStorage.setItem('fiscord.cats', JSON.stringify(folded)) })
+  // Sur téléphone, les salons défilent en une rangée : pas de catégories repliées.
+  let narrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width:760px)').matches)
+  $effect(() => {
+    const mq = matchMedia('(max-width:760px)')
+    const f = () => (narrow = mq.matches)
+    mq.addEventListener('change', f)
+    return () => mq.removeEventListener('change', f)
+  })
+  const isPrivate = (c: Channel) => !!c.overwrites?.some((o) => o.target_id === c.guild_id && (o.deny & P.VIEW))
 
-  // Recharge les membres quand on change de serveur ou que le serveur bouge.
+  // ---------- glisser-déposer (PC, si on gère les salons)
+  let drag = $state<Channel | null>(null)
+  let dropAt = $state<string | null>(null)
+  function dropOn(target: Channel) {
+    const d = drag
+    drag = null; dropAt = null
+    if (!g || !d || d.id === target.id) return
+    if (d.kind === 'category') {
+      if (target.kind !== 'category') return
+      const cats = tree.cats.map((x) => x.cat).filter((c) => c.id !== d.id)
+      cats.splice(cats.findIndex((c) => c.id === target.id), 0, d)
+      return app.orderChannels(g.id, cats.map((c, i) => ({ id: c.id, position: i, parent_id: null }))).catch((x) => app.toast((x as Error).message))
+    }
+    // Sur une catégorie : à la fin de celle-ci. Sur un salon : juste avant lui, dans sa catégorie.
+    const parent = target.kind === 'category' ? target.id : (target.parent_id ?? null)
+    const sibs = (parent ? tree.cats.find((x) => x.cat.id === parent)?.kids ?? [] : tree.loose).filter((c) => c.id !== d.id)
+    const at = target.kind === 'category' ? sibs.length : sibs.findIndex((c) => c.id === target.id)
+    sibs.splice(at < 0 ? sibs.length : at, 0, d)
+    app.orderChannels(g.id, sibs.map((c, i) => ({ id: c.id, position: i, parent_id: parent }))).catch((x) => app.toast((x as Error).message))
+  }
+  const dnd = (c: Channel) => canManageCh && !touch ? {
+    draggable: true,
+    ondragstart: (e: DragEvent) => { drag = c; e.dataTransfer?.setData('text/plain', c.id) },
+    ondragend: () => { drag = null; dropAt = null },
+    ondragover: (e: DragEvent) => { if (drag && drag.id !== c.id && (drag.kind !== 'category' || c.kind === 'category')) { e.preventDefault(); dropAt = c.id } },
+    ondragleave: () => { if (dropAt === c.id) dropAt = null },
+    ondrop: (e: DragEvent) => { e.preventDefault(); dropOn(c) },
+  } : {}
+
+  // ---------- membres groupés comme Discord : rôles « à part », puis en ligne, puis hors ligne
   $effect(() => {
     const id = g?.id
     void g?.member_count
-    void g?.my_role
-    if (!id) { members = []; return }
-    app.members(id).then((m) => { if (app.guild === id) { members = m; membersOf = id } }).catch(() => {})
+    if (id && (showMembers || !app.guildMembers[id])) app.loadMembers(id)
   })
-  $effect(() => { app.guild; panel = ''; err = ''; info = ''; invite = null; memberMenu = null; confirmDel = ''; confirmLeave = false; chEdit = null })
+  const groups = $derived.by(() => {
+    if (!g || !members) return []
+    const hoisted = [...(g.roles ?? [])].filter((r) => r.hoist).sort((a, b) => b.position - a.position)
+    const name = (m: Member) => (m.nick || m.user.display_name).toLowerCase()
+    const out: { key: string; title: string; list: Member[] }[] = hoisted.map((r) => ({ key: r.id, title: r.name, list: [] }))
+    const online: Member[] = [], offline: Member[] = []
+    for (const m of members) {
+      if (!app.online[m.user.id]) { offline.push(m); continue }
+      const h = hoisted.find((r) => m.roles?.includes(r.id))
+      if (h) out.find((x) => x.key === h.id)!.list.push(m)
+      else online.push(m)
+    }
+    out.push({ key: '_on', title: 'En ligne', list: online }, { key: '_off', title: 'Hors ligne', list: offline })
+    return out.filter((x) => x.list.length).map((x) => ({ ...x, list: x.list.sort((a, b) => name(a).localeCompare(name(b))) }))
+  })
+  function openMember(uid: string, e: MouseEvent) {
+    if (!g) return
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const right = r.left > innerWidth / 2
+    memberMenu = memberMenu?.uid === uid ? null : { gid: g.id, uid, x: right ? Math.max(8, r.left - 290) : Math.min(r.right + 8, innerWidth - 290), y: Math.max(8, Math.min(r.top, innerHeight - 420)) }
+  }
+  const menuMember = $derived(memberMenu ? app.guildMembers[memberMenu.gid]?.find((m) => m.user.id === memberMenu?.uid) : undefined)
+
+  $effect(() => { app.guild; panel = ''; err = ''; invite = null; memberMenu = null; pinsOpen = false })
+  $effect(() => { app.chan; pinsOpen = false })
 
   async function act(fn: () => Promise<unknown>, ok = '') {
-    err = ''; info = ''; busy = true
-    try { await fn(); info = ok; return true } catch (x) { err = (x as Error).message; return false } finally { busy = false }
+    err = ''; busy = true
+    try { await fn(); if (ok) app.toast(ok); return true } catch (x) { err = (x as Error).message; return false } finally { busy = false }
   }
-  function open(p: Panel) {
-    panel = panel === p ? '' : p
-    err = ''; info = ''
+  function open(p: Panel, parent = '') {
+    panel = panel === p && !parent ? '' : p
+    err = ''
     if (panel === 'invite' && g) { sentTo = {}; makeInvite() }
-    if (panel === 'settings' && g) { rename = g.name; confirmDel = ''; confirmLeave = false; if (isAdmin) app.bans(g.id).then((b) => (bans = b)).catch(() => (bans = [])) }
     if (panel === 'new') { newName = ''; joinCode = ''; preview = null }
+    if (panel === 'create') { chName = ''; chKind = 'text'; chParent = parent; chPrivate = false }
   }
   async function create(e: Event) {
     e.preventDefault()
@@ -104,27 +173,13 @@
   }
   async function newChannel(e: Event) {
     e.preventDefault()
-    if (!chName.trim()) return
-    if (await act(() => app.createChannel(chName, chKind), 'Salon créé')) chName = ''
-  }
-  async function saveChannel(e: Event) {
-    e.preventDefault()
-    if (!chEdit) return
-    if (await act(() => app.editChannel(chEdit!.id, { name: chEdit!.name, topic: chEdit!.topic }), 'Salon modifié')) chEdit = null
-  }
-  const canTarget = (m: Member) => m.user.id !== app.me?.id && m.role !== 'owner' && (isOwner || (isAdmin && m.role === 'member'))
-  async function memberAct(kind: 'kick' | 'ban' | 'admin' | 'member' | 'owner', m: Member) {
-    if (!g) return
-    const id = g.id
-    const f = kind === 'kick' ? () => app.kick(id, m.user.id) : kind === 'ban' ? () => app.ban(id, m.user.id) : () => app.setRole(id, m.user.id, kind)
-    const label = { kick: 'expulsé', ban: 'banni', admin: 'est admin', member: "n'est plus admin", owner: 'est le nouveau propriétaire' }[kind]
-    const n = m.user.display_name
-    const q = kind === 'kick' ? { title: `Expulser ${n} ?`, text: 'Il pourra revenir avec une nouvelle invitation.', ok: 'Expulser', danger: true }
-      : kind === 'ban' ? { title: `Bannir ${n} ?`, text: 'Il ne pourra plus revenir, même avec une invitation (tu peux le débannir dans les réglages).', ok: 'Bannir', danger: true }
-      : kind === 'owner' ? { title: `Donner le serveur à ${n} ?`, text: 'Tu deviendras admin. Tu ne pourras pas reprendre la propriété toi-même.', ok: 'Donner la propriété', danger: true }
-      : null
-    if (q && !(await ask(q))) return
-    if (await act(f, `${m.user.display_name} ${label}`)) { memberMenu = null; members = await app.members(id).catch(() => members) }
+    if (!chName.trim() || !g) return
+    const gid = g.id, n = chName, k = chKind, par = chKind === 'category' ? null : chParent || null, priv = chPrivate
+    const ok = await act(async () => {
+      const c = await app.createChannel(n, k, par)
+      if (priv && c) await app.putOverwrite(c.id, gid, 'role', 0, P.VIEW)
+    }, k === 'category' ? 'Catégorie créée' : 'Salon créé')
+    if (ok) panel = ''
   }
 </script>
 
@@ -134,7 +189,7 @@
     {#each app.guilds as s (s.id)}
       {@const unread = s.channels.some((c) => c.unread > 0)}
       <button class="gicon" class:on={app.guild === s.id} onclick={() => app.pickGuild(s.id)} title={s.name} aria-label="{s.name}{unread ? ', non lu' : ''}" aria-current={app.guild === s.id ? 'true' : undefined} style="--c:{col(s.name)}">
-        {ini(s.name)}
+        {#if s.icon_url}<img src={app.fileUrl(s.icon_url)} alt="">{:else}{ini(s.name)}{/if}
         {#if unread && app.guild !== s.id}<span class="gdot"></span>{/if}
       </button>
     {/each}
@@ -151,7 +206,7 @@
       {/if}
       <form class="card flat it" onsubmit={create} style="padding:18px;display:flex;flex-direction:column;gap:10px">
         <h2 style="margin:0;font-size:17px">Créer un serveur</h2>
-        <p style="margin:0;font-size:13px;color:var(--muted)">Il commence avec un salon #général et un salon vocal. Tu en es le propriétaire.</p>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Il commence avec une catégorie de salons textuels (#général) et une de salons vocaux. Tu en es le propriétaire.</p>
         <label for="g-new" class="sr">Nom du serveur</label>
         <input id="g-new" class="field" bind:value={newName} maxlength="40" placeholder="Ex. Les potes" autocomplete="off">
         <button class="btn" type="submit" disabled={busy || !newName.trim()} style="background:var(--accent);color:var(--on-accent);opacity:{newName.trim() ? 1 : 0.55}">Créer</button>
@@ -165,10 +220,13 @@
           <button class="btn" type="submit" disabled={busy || !joinCode.trim()} style="background:var(--surface2);color:var(--text)">Voir</button>
         </form>
         {#if preview}
-          <div class="msg" style="display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;background:var(--bg)">
-            <span class="gicon static" style="--c:{col(preview.guild_name)}">{ini(preview.guild_name)}</span>
-            <span style="flex:1;min-width:0"><b style="display:block">{preview.guild_name}</b><span style="font-size:12px;color:var(--muted)">{preview.member_count} membre{preview.member_count > 1 ? 's' : ''}</span></span>
-            <button class="btn" onclick={join} disabled={busy} style="background:#23854f;color:#fff">{preview.already_member ? 'Ouvrir' : 'Rejoindre'}</button>
+          <div class="msg" style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:var(--bg)">
+            <div style="display:flex;align-items:center;gap:12px">
+              <span class="gicon static" style="--c:{col(preview.guild_name)}">{#if preview.icon_url}<img src={app.fileUrl(preview.icon_url)} alt="">{:else}{ini(preview.guild_name)}{/if}</span>
+              <span style="flex:1;min-width:0"><b style="display:block">{preview.guild_name}</b><span style="font-size:12px;color:var(--muted)">{preview.member_count} membre{preview.member_count > 1 ? 's' : ''}</span></span>
+              <button class="btn" onclick={join} disabled={busy} style="background:#23854f;color:#fff">{preview.already_member ? 'Ouvrir' : 'Rejoindre'}</button>
+            </div>
+            {#if preview.description}<p style="margin:0;font-size:13px;color:var(--muted);white-space:pre-line">{preview.description}</p>{/if}
           </div>
         {/if}
       </div>
@@ -177,21 +235,22 @@
   {/if}
 
   {#if g && panel !== 'new'}
-    <!-- En-tête du serveur -->
-    <div class="ghead">
+    <!-- En-tête du serveur (avec sa bannière) -->
+    <div class="ghead" class:bnr={!!g.banner_url} style={g.banner_url ? `--bn:url(${app.fileUrl(g.banner_url)})` : ''}>
       <h1 style="margin:0;font:700 20px 'Space Grotesk',sans-serif;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{g.name}</h1>
+      {#if timedOut(g.timeout_until, app.now)}<span class="tmo" title="Exclu temporairement"><Icon name="clock" size={14} />Exclu jusqu'à {new Date(g.timeout_until!).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>{/if}
       <span style="flex:1"></span>
-      <button class="btn" class:on={panel === 'invite'} onclick={() => open('invite')} style="background:var(--accent);color:var(--on-accent)">Inviter</button>
+      {#if canInvite}<button class="btn" class:on={panel === 'invite'} onclick={() => open('invite')} style="background:var(--accent);color:var(--on-accent)">Inviter</button>{/if}
       <button class="nb" class:on={showMembers} onclick={() => (showMembers = !showMembers)} aria-pressed={showMembers} aria-label="Membres" title="Membres" style="font-size:13px">{g.member_count} <span class="hide-sm">membres</span></button>
-      <button class="nb" class:on={panel === 'settings'} onclick={() => open('settings')} aria-label="Réglages du serveur" title="Réglages du serveur"><Icon name="gear" /></button>
+      <button class="nb" onclick={() => (app.guildSettings = g.id)} aria-label="Paramètres du serveur" title="Paramètres du serveur"><Icon name="gear" /></button>
     </div>
 
     {#if panel === 'invite'}
-      <div class="card flat msg gpanel">
+      <div class="card flat msg gpanel" use:layer={{ open: true, close: () => (panel = '') }}>
         <h2 style="margin:0;font-size:16px">Inviter dans {g.name}</h2>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span style="font-size:13px;color:var(--muted)">Expire après</span>
-          {#each AGES as [v, l] (l)}<button class="seg" class:on={inviteAge === v} onclick={() => { inviteAge = v; makeInvite() }}>{l}</button>{/each}
+          {#each [[3600, '1 heure'], [86400, '1 jour'], [7 * 86400, '7 jours'], [null, 'Jamais']] as [v, l] (l)}<button class="seg" class:on={inviteAge === v} onclick={() => { inviteAge = v as number | null; makeInvite() }}>{l}</button>{/each}
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <code style="flex:1;min-width:160px;font:700 20px 'JetBrains Mono',monospace;letter-spacing:2px;padding:10px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border)">{invite?.code ?? '…'}</code>
@@ -201,118 +260,109 @@
         <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto">
           {#each app.friends.friends as f (f.id)}
             <div style="display:flex;align-items:center;gap:10px">
-              <Avatar name={f.display_name} seed={f.id} size={32} border={0} />
+              <Avatar name={f.display_name} seed={f.id} id={f.id} size={32} border={0} />
               <span style="flex:1;min-width:0;font-size:14px">{f.display_name} <span style="color:var(--muted);font-size:12px">@{f.username}</span></span>
               <button class="btn" onclick={() => sendTo(f.id)} disabled={!invite || sentTo[f.id] || busy} style="height:36px;background:var(--surface2);color:var(--text)">{sentTo[f.id] ? 'Envoyée' : 'Envoyer'}</button>
             </div>
           {:else}
-            <p style="margin:0;font-size:13px;color:var(--muted)">Ajoute des amis dans Contacts pour leur envoyer l'invitation en un clic.</p>
+            <p style="margin:0;font-size:13px;color:var(--muted)">Ajoute des amis (onglet Amis) pour leur envoyer l'invitation en un clic.</p>
           {/each}
         </div>
         {#if err}<p role="alert" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
         <button class="btn" onclick={() => (panel = '')} style="align-self:flex-end;background:transparent;color:var(--muted)">Fermer</button>
       </div>
-    {:else if panel === 'settings'}
-      <div class="card flat msg gpanel" style="overflow:auto">
-        <h2 style="margin:0;font-size:16px">Réglages de {g.name}</h2>
-        {#if isAdmin}
-          <form onsubmit={(e) => { e.preventDefault(); act(() => app.renameGuild(g.id, rename), 'Nom enregistré') }} style="display:flex;gap:8px;flex-wrap:wrap">
-            <label for="g-ren" class="sr">Nom du serveur</label>
-            <input id="g-ren" class="field" bind:value={rename} maxlength="40" style="flex:1;min-width:160px">
-            <button class="btn" type="submit" disabled={busy} style="background:var(--accent);color:var(--on-accent)">Renommer</button>
-          </form>
-          <form onsubmit={newChannel} style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <label for="g-ch" class="sr">Nom du nouveau salon</label>
-            <input id="g-ch" class="field" bind:value={chName} maxlength="32" placeholder="Nouveau salon, ex. memes" style="flex:1;min-width:160px">
-            <span style="display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:12px"><button type="button" class="seg" class:on={chKind === 'text'} onclick={() => (chKind = 'text')}># Texte</button><button type="button" class="seg" class:on={chKind === 'voice'} onclick={() => (chKind = 'voice')}>Vocal</button></span>
-            <button class="btn" type="submit" disabled={busy || !chName.trim()} style="background:var(--surface2);color:var(--text)">Créer le salon</button>
-          </form>
-          <p style="margin:0;font-size:12px;color:var(--muted)">Pour modifier ou supprimer un salon, utilise le crayon à côté de son nom.</p>
-          {#if bans.length}
-            <h3 style="margin:4px 0 0;font-size:14px">Bannis</h3>
-            {#each bans as b (b.id)}
-              <div style="display:flex;align-items:center;gap:10px"><span style="flex:1">{b.display_name} <span style="color:var(--muted);font-size:12px">@{b.username}</span></span>
-                <button class="btn" onclick={async () => { if (await act(() => app.unban(g.id, b.id), 'Bannissement levé')) bans = bans.filter((x) => x.id !== b.id) }} style="height:36px;background:var(--surface2);color:var(--text)">Débannir</button></div>
-            {/each}
-          {/if}
-        {/if}
-        <div style="display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px">
-          {#if isOwner}
-            {#if confirmDel === ''}
-              <button class="btn" onclick={() => (confirmDel = ' ')} style="background:var(--surface2);color:var(--danger)">Supprimer le serveur</button>
-            {:else}
-              <span style="flex-basis:100%;font-size:13px">Tout sera effacé (salons et messages). Tape <b>{g.name}</b> pour confirmer :</span>
-              <input class="field" bind:value={confirmDel} aria-label="Nom du serveur pour confirmer" style="flex:1;min-width:160px">
-              <button class="btn" disabled={confirmDel.trim() !== g.name || busy} onclick={() => act(() => app.deleteGuild(g.id))} style="background:var(--danger);color:#fff;opacity:{confirmDel.trim() === g.name ? 1 : 0.5}">Supprimer définitivement</button>
-              <button class="btn" onclick={() => (confirmDel = '')} style="background:transparent;color:var(--muted)">Annuler</button>
-            {/if}
-            <p style="flex-basis:100%;margin:0;font-size:12px;color:var(--muted)">Pour partir sans supprimer, nomme d'abord un autre propriétaire dans la liste des membres.</p>
-          {:else if confirmLeave}
-            <button class="btn" onclick={() => act(() => app.leaveGuild(g.id))} style="background:var(--danger);color:#fff">Oui, quitter {g.name}</button>
-            <button class="btn" onclick={() => (confirmLeave = false)} style="background:transparent;color:var(--muted)">Annuler</button>
-          {:else}
-            <button class="btn" onclick={() => (confirmLeave = true)} style="background:var(--surface2);color:var(--danger)">Quitter le serveur</button>
+    {:else if panel === 'create'}
+      <form class="card flat msg gpanel" onsubmit={newChannel} use:layer={{ open: true, close: () => (panel = '') }}>
+        <h2 style="margin:0;font-size:16px">{chKind === 'category' ? 'Créer une catégorie' : 'Créer un salon'}</h2>
+        <span style="display:flex;gap:4px;background:var(--bg);padding:4px;border-radius:12px;align-self:flex-start;flex-wrap:wrap">
+          <button type="button" class="seg" class:on={chKind === 'text'} onclick={() => (chKind = 'text')}># Texte</button>
+          <button type="button" class="seg" class:on={chKind === 'voice'} onclick={() => (chKind = 'voice')}>🔊 Vocal</button>
+          <button type="button" class="seg" class:on={chKind === 'category'} onclick={() => (chKind = 'category')}>Catégorie</button>
+        </span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <label for="g-ch" class="sr">Nom</label>
+          <input id="g-ch" class="field" bind:value={chName} maxlength="32" placeholder={chKind === 'category' ? 'Ex. Jeux' : chKind === 'voice' ? 'Ex. Gaming' : 'Ex. memes'} style="flex:1;min-width:160px">
+          {#if chKind !== 'category' && tree.cats.length}
+            <select class="field" bind:value={chParent} aria-label="Catégorie" style="width:auto;min-width:160px">
+              <option value="">Sans catégorie</option>
+              {#each tree.cats as k (k.cat.id)}<option value={k.cat.id}>{k.cat.name}</option>{/each}
+            </select>
           {/if}
         </div>
-        {#if info}<p role="status" style="margin:0;font-size:13px;color:var(--ok)">{info}</p>{/if}
+        {#if canG(g, P.MANAGE_ROLES)}
+          <label style="display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer"><input type="checkbox" bind:checked={chPrivate} style="accent-color:var(--accent);width:18px;height:18px"><Icon name="lock" size={15} />{chKind === 'category' ? 'Catégorie privée' : 'Salon privé'} <span style="color:var(--muted);font-size:12px">(règle qui peut le voir ensuite dans ses paramètres)</span></label>
+        {/if}
         {#if err}<p role="alert" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
-        <button class="btn" onclick={() => (panel = '')} style="align-self:flex-end;background:transparent;color:var(--muted)">Fermer</button>
-      </div>
+        <span style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn" type="button" onclick={() => (panel = '')} style="background:transparent;color:var(--muted)">Annuler</button>
+          <button class="btn" type="submit" disabled={busy || !chName.trim()} style="background:var(--accent);color:var(--on-accent);opacity:{chName.trim() ? 1 : 0.55}">Créer</button>
+        </span>
+      </form>
     {/if}
 
     <div class="gbody">
       <!-- Salons -->
       <nav class="gchans card flat" aria-label="Salons">
-        <span class="gcat">Salons textuels</span>
-        {#each textChans as c (c.id)}
-          <span class="gchan-row">
-            <button class="gchan" class:on={app.chan === c.id} class:unread={c.unread > 0 && app.chan !== c.id} onclick={() => app.pickChannel(c.id)} aria-current={app.chan === c.id ? 'true' : undefined}># {c.name}{#if c.unread > 0 && app.chan !== c.id}<span class="sr">, non lu</span>{/if}</button>
-            {#if isAdmin}<button class="gpen" onclick={() => (chEdit = { id: c.id, name: c.name, topic: c.topic })} aria-label="Modifier le salon {c.name}" title="Modifier">✎</button>{/if}
-          </span>
-        {/each}
-        {#if voiceChans.length}
-          <span class="gcat">Salons vocaux</span>
-          {#each voiceChans as c (c.id)}
-            <span class="gchan-row">
-              <button class="gchan" class:on={app.callConv === c.id} onclick={() => app.joinCall(c.id)} disabled={app.joining === c.id}
-                aria-label="Salon vocal {c.name}{app.inRoom(c.id).length ? `, ${app.inRoom(c.id).length} dedans` : ''}" title={app.callConv === c.id ? 'Tu es dedans' : 'Rejoindre'}>🔊 {c.name}{#if app.joining === c.id}<span class="soon">…</span>{/if}</button>
-              {#if isAdmin}<button class="gpen" onclick={() => (chEdit = { id: c.id, name: c.name, topic: c.topic })} aria-label="Modifier le salon {c.name}" title="Modifier">✎</button>{/if}
-            </span>
-            {#if app.inRoom(c.id).length}
-              <span class="vin">
-                {#each app.inRoom(c.id) as uid (uid)}
-                  <span class="vwho"><Avatar name={app.user(uid)?.display_name ?? '?'} seed={uid} size={20} font={9} border={0} /><span>{app.user(uid)?.display_name ?? '…'}</span></span>
-                {/each}
-              </span>
+        {#if canManageCh}<button class="gadd" onclick={() => open('create')} title="Créer un salon ou une catégorie"><Icon name="plus" size={15} sw={2.4} /><span>Créer</span></button>{/if}
+        {#snippet chan(c: Channel)}
+          {@const n = app.inRoom(c.id).length}
+          <span class="gchan-row" class:drop={dropAt === c.id} {...dnd(c)}>
+            {#if c.kind === 'text'}
+              <button class="gchan" class:on={app.chan === c.id} class:unread={c.unread > 0 && app.chan !== c.id} onclick={() => app.pickChannel(c.id)} aria-current={app.chan === c.id ? 'true' : undefined}>
+                <span class="ci"><Icon name={isPrivate(c) ? 'lock' : 'hash'} size={15} /></span><span class="cn">{c.name}</span>{#if (c.slowmode_secs ?? 0) > 0}<span class="cmeta" title="Mode lent"><Icon name="clock" size={12} /></span>{/if}{#if c.unread > 0 && app.chan !== c.id}<span class="sr">, non lu</span>{/if}
+              </button>
+            {:else}
+              <button class="gchan" class:on={app.callConv === c.id} onclick={() => app.joinCall(c.id)} disabled={app.joining === c.id || (!canC(g, c, P.CONNECT))}
+                aria-label="Salon vocal {c.name}{n ? `, ${n} dedans` : ''}" title={!canC(g, c, P.CONNECT) ? 'Tu ne peux pas te connecter ici' : app.callConv === c.id ? 'Tu es dedans' : 'Rejoindre'}>
+                <span class="ci"><Icon name={isPrivate(c) ? 'lock' : 'speaker'} size={15} /></span><span class="cn">{c.name}</span>{#if c.user_limit}<span class="cmeta lim" class:full={n >= c.user_limit}>{String(n).padStart(2, '0')}/{String(c.user_limit).padStart(2, '0')}</span>{/if}{#if app.joining === c.id}<span class="soon">…</span>{/if}
+              </button>
             {/if}
-          {/each}
-        {/if}
+            {#if canSettings}<button class="gpen" onclick={() => (app.chanSettings = c.id)} aria-label="Paramètres du salon {c.name}" title="Paramètres du salon"><Icon name="gear" size={14} /></button>{/if}
+          </span>
+          {#if c.kind === 'voice' && n}
+            <span class="vin">
+              {#each app.inRoom(c.id) as uid (uid)}
+                {@const mm = members?.find((x) => x.user.id === uid)}
+                <button class="vwho" onclick={(e) => openMember(uid, e)}><Avatar name={app.user(uid)?.display_name ?? '?'} seed={uid} id={uid} size={20} font={9} border={0} /><span style="color:{app.colorIn(g?.id, uid) ?? 'inherit'}">{app.nameIn(g?.id, uid)}</span>{#if mm?.voice_muted}<span class="mut" title="Micro coupé par un modérateur"><Icon name="micoff" size={12} /></span>{/if}</button>
+              {/each}
+            </span>
+          {/if}
+        {/snippet}
+        {#each tree.loose as c (c.id)}{@render chan(c)}{/each}
+        {#each tree.cats as k (k.cat.id)}
+          <div class="gcat-row" class:drop={dropAt === k.cat.id} {...dnd(k.cat)}>
+            <button class="gcat" onclick={() => (folded[k.cat.id] = !folded[k.cat.id])} aria-expanded={!folded[k.cat.id]}>
+              <span class="chv" class:shut={folded[k.cat.id]}><Icon name="chev" size={12} sw={3} /></span>{#if isPrivate(k.cat)}<Icon name="lock" size={11} />{/if}<span class="cn">{k.cat.name}</span>
+            </button>
+            {#if canManageCh}<button class="gpen" onclick={() => open('create', k.cat.id)} aria-label="Créer un salon dans {k.cat.name}" title="Créer un salon ici"><Icon name="plus" size={14} sw={2.4} /></button>{/if}
+            {#if canSettings}<button class="gpen" onclick={() => (app.chanSettings = k.cat.id)} aria-label="Paramètres de la catégorie {k.cat.name}" title="Paramètres de la catégorie"><Icon name="gear" size={14} /></button>{/if}
+          </div>
+          <div class="gkids">
+            {#each k.kids as c (c.id)}
+              {#if !folded[k.cat.id] || narrow || app.chan === c.id || app.callConv === c.id}{@render chan(c)}{/if}
+            {/each}
+          </div>
+        {/each}
+        {#if !g.channels.length}<p style="margin:8px;font-size:13px;color:var(--muted)">Aucun salon visible pour toi.</p>{/if}
       </nav>
 
       <!-- Salon ouvert -->
       <div class="card flat chat">
-        {#if chEdit}
-          <form onsubmit={saveChannel} class="msg" style="display:flex;flex-direction:column;gap:8px;padding:12px;border-bottom:1px solid var(--border)">
-            <b style="font-size:14px">Modifier le salon</b>
-            <input class="field" bind:value={chEdit.name} maxlength="32" aria-label="Nom du salon">
-            <input class="field" bind:value={chEdit.topic} maxlength="300" placeholder="Sujet (facultatif)" aria-label="Sujet du salon">
-            <span style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="btn" type="submit" disabled={busy} style="background:var(--accent);color:var(--on-accent)">Enregistrer</button>
-              <button class="btn" type="button" onclick={async () => { const e = chEdit; if (!e || !(await ask({ title: `Supprimer #${e.name} ?`, text: 'Tous ses messages seront perdus.', ok: 'Supprimer', danger: true }))) return; if (await act(() => app.deleteChannel(e.id), 'Salon supprimé')) chEdit = null }} style="background:var(--surface2);color:var(--danger)">Supprimer le salon</button>
-              <button class="btn" type="button" onclick={() => (chEdit = null)} style="background:transparent;color:var(--muted)">Annuler</button>
-            </span>
-            {#if err}<p role="alert" style="margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
-          </form>
-        {/if}
         {#if myVoice}
           <div style="display:flex;align-items:center;gap:8px;padding:8px 14px 0"><span class="live"></span><b style="font-size:14px">🔊 {myVoice.name}</b></div>
           <CallView />
         {/if}
         {#if ch?.conversation_id}
-          <div style="display:flex;align-items:baseline;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);min-width:0">
-            <h2 style="margin:0;font:700 17px 'Space Grotesk',sans-serif;white-space:nowrap"># {ch.name}</h2>
-            {#if ch.topic}<span style="font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{ch.topic}</span>{/if}
-            {#if app.cut}<span role="status" style="margin-left:auto;font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
+          <div style="position:relative;display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);min-width:0">
+            <h2 style="margin:0;font:700 17px 'Space Grotesk',sans-serif;white-space:nowrap;display:flex;align-items:center;gap:6px"><Icon name={isPrivate(ch) ? 'lock' : 'hash'} size={17} />{ch.name}</h2>
+            {#if ch.topic}<span style="font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0">{ch.topic}</span>{/if}
+            <span style="flex:1"></span>
+            {#if app.cut}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
+            {#if (ch.slowmode_secs ?? 0) > 0}<span class="slow" title="Mode lent : un message toutes les {ch.slowmode_secs} s"><Icon name="clock" size={14} />{ch.slowmode_secs! >= 60 ? `${Math.round(ch.slowmode_secs! / 60)} min` : `${ch.slowmode_secs} s`}</span>{/if}
+            <div use:layer={{ open: pinsOpen, close: () => (pinsOpen = false) }} style="position:relative">
+              <button class="nb" class:on={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen} aria-label="Messages épinglés" title="Messages épinglés" style="width:38px;height:38px"><Icon name="pin" size={18} /></button>
+              {#if pinsOpen}<div style="position:absolute;right:0;top:44px;z-index:20"><Pins convId={ch.conversation_id} onclose={() => (pinsOpen = false)} /></div>{/if}
+            </div>
           </div>
           <ChatPanel convId={ch.conversation_id} placeholder="Écrire dans #{ch.name}" empty="Bienvenue dans #{ch.name} ! C'est le début du salon." />
         {:else}
@@ -323,85 +373,109 @@
       <!-- Membres -->
       {#if showMembers}
         <aside class="gmembers card flat msg" aria-label="Membres">
-          <span class="gcat">Membres{membersOf === g.id ? ` · ${members.length}` : ''}</span>
-          {#if membersOf !== g.id}<Skeleton kind="rows" n={5} label="Chargement des membres" />{:else}
-          {#each members as m (m.user.id)}
-            <div style="position:relative">
-              <button class="gmem" onclick={() => (memberMenu = memberMenu === m.user.id ? null : m.user.id)} aria-expanded={memberMenu === m.user.id}>
-                <Avatar name={m.user.display_name} seed={m.user.id} size={30} border={0} dot={app.online[m.user.id] ? '#5fd08a' : ''} />
-                <span style="flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:{app.online[m.user.id] ? 1 : 0.6}">{m.user.display_name}</span>
-                {#if m.role !== 'member'}<span class="grole" class:own={m.role === 'owner'}>{ROLE[m.role]}</span>{/if}
-              </button>
-              {#if memberMenu === m.user.id}
-                <div class="card flat msg" style="margin:4px 0 8px;padding:6px;display:flex;flex-direction:column;gap:2px">
-                  <span style="font-size:12px;color:var(--muted);padding:4px 8px">@{m.user.username} · {ROLE[m.role]}</span>
-                  {#if m.user.id !== app.me?.id && app.friends.friends.some((f) => f.id === m.user.id)}
-                    <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => app.startConversation([m.user.id])}>Envoyer un message</button>
-                  {:else if m.user.id !== app.me?.id && !app.friends.outgoing.some((f) => f.id === m.user.id)}
-                    <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => act(() => app.requestFriend(m.user.username), 'Demande d\'ami envoyée')}>Ajouter en ami</button>
-                  {/if}
-                  {#if isOwner && m.user.id !== app.me?.id}
-                    {#if m.role === 'member'}<button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => memberAct('admin', m)}>Nommer admin</button>
-                    {:else if m.role === 'admin'}<button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => memberAct('member', m)}>Retirer admin</button>{/if}
-                    <button class="tab" style="justify-content:flex-start;color:var(--text)" onclick={() => memberAct('owner', m)}>Lui donner la propriété</button>
-                  {/if}
-                  {#if canTarget(m)}
-                    <button class="tab" style="justify-content:flex-start;color:var(--danger)" onclick={() => memberAct('kick', m)}>Expulser</button>
-                    <button class="tab" style="justify-content:flex-start;color:var(--danger)" onclick={() => memberAct('ban', m)}>Bannir</button>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          {/each}
+          {#if !members}<span class="mgh">Membres</span><Skeleton kind="rows" n={5} label="Chargement des membres" />{:else}
+            {#each groups as grp (grp.key)}
+              <span class="mgh">{grp.title} — {grp.list.length}</span>
+              {#each grp.list as m (m.user.id)}
+                {@const on = !!app.online[m.user.id]}
+                <button class="gmem" class:off={!on} class:sel={memberMenu?.uid === m.user.id} onclick={(e) => openMember(m.user.id, e)} aria-expanded={memberMenu?.uid === m.user.id}>
+                  <Avatar name={m.user.display_name} seed={m.user.id} id={m.user.id} size={32} border={0} dot={on ? '#5fd08a' : ''} />
+                  <span class="mn"><span style="color:{app.colorIn(g.id, m.user.id) ?? 'var(--text)'}">{m.nick || m.user.display_name}</span>{#if app.customOf(m.user.id)?.text}<span class="mcs">{app.customOf(m.user.id)?.emoji ?? ''} {app.customOf(m.user.id)?.text}</span>{/if}</span>
+                  {#if m.user.id === g.owner_id}<span title="Propriétaire" style="font-size:13px">👑</span>{:else if m.role === 'admin'}<span class="grole">Admin</span>{/if}
+                  {#if timedOut(m.timeout_until, app.now)}<span title="Exclu temporairement" style="color:var(--danger);display:grid"><Icon name="clock" size={13} /></span>{/if}
+                  {#if m.voice_muted}<span title="Micro coupé par un modérateur" style="color:var(--danger);display:grid"><Icon name="micoff" size={13} /></span>{/if}
+                </button>
+              {/each}
+            {/each}
           {/if}
-          {#if info && !panel}<p role="status" style="margin:6px 0 0;font-size:12px;color:var(--ok)">{info}</p>{/if}
           {#if err && !panel}<p role="alert" style="margin:6px 0 0;font-size:12px;color:var(--danger)">{err}</p>{/if}
         </aside>
       {/if}
     </div>
   {/if}
-  <Confirm />
+
+  {#if memberMenu && menuMember && g}
+    <div class="mpop card flat" style="left:{memberMenu.x}px;top:{memberMenu.y}px" use:layer={{ open: true, close: () => (memberMenu = null) }} use:fitY={memberMenu.uid}>
+      <MemberMenu {g} m={menuMember} onclose={() => (memberMenu = null)} />
+    </div>
+  {/if}
 </section>
 
 <style>
   .glist{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 6px;flex-shrink:0;scrollbar-width:thin}
-  .gicon{position:relative;flex-shrink:0;width:52px;height:52px;border-radius:18px;border:0;cursor:pointer;background:var(--c,var(--surface2));color:#0d0e12;font:700 18px 'Space Grotesk',sans-serif;display:grid;place-items:center;transition:border-radius calc(.3s*var(--spd)) var(--ease),transform calc(.25s*var(--spd)) var(--ease),box-shadow .2s}
+  .gicon{position:relative;flex-shrink:0;width:52px;height:52px;border-radius:18px;border:0;cursor:pointer;background:var(--c,var(--surface2));color:#0d0e12;font:700 18px 'Space Grotesk',sans-serif;display:grid;place-items:center;transition:border-radius calc(.3s*var(--spd)) var(--ease),transform calc(.25s*var(--spd)) var(--ease),box-shadow .2s;padding:0}
+  .gicon img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
   .gicon:hover{border-radius:14px;transform:translateY(-2px)}
   .gicon.on{border-radius:14px;box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--accent)}
   .gicon.add{background:var(--surface2);color:var(--accent);border:1px dashed var(--muted)}
   .gicon.add.on{background:var(--accent);color:var(--on-accent)}
-  .gicon.static{width:44px;height:44px;cursor:default}
+  .gicon.static{width:44px;height:44px;cursor:default;overflow:hidden}
   .gdot{position:absolute;top:-2px;right:-2px;width:12px;height:12px;border-radius:50%;background:var(--text);box-shadow:0 0 0 3px var(--bg)}
   .g-new{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:14px;align-content:start}
-  .ghead{display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0}
-  .gpanel{padding:14px;display:flex;flex-direction:column;gap:10px;flex-shrink:0;max-height:55%}
+  .ghead{position:relative;display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0;border-radius:14px}
+  .ghead.bnr{padding:14px 14px;background:linear-gradient(90deg,color-mix(in srgb,var(--bg) 82%,transparent),color-mix(in srgb,var(--bg) 30%,transparent)),var(--bn) center/cover;border:1px solid var(--border)}
+  .tmo{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:999px;background:color-mix(in srgb,var(--danger) 20%,transparent);color:var(--danger);font-size:12px;font-weight:700;white-space:nowrap}
+  .gpanel{padding:14px;display:flex;flex-direction:column;gap:10px;flex-shrink:0;max-height:55%;overflow:auto}
   .gbody{flex:1;min-height:0;display:flex;gap:10px}
-  .vin{display:flex;flex-direction:column;gap:2px;padding:0 0 4px 22px}
-  .vwho{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);min-width:0}
-  .vwho span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .gchans{width:210px;flex-shrink:0;padding:10px 8px;display:flex;flex-direction:column;gap:2px;overflow-y:auto}
-  .gcat{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:8px 8px 4px}
-  .gchan-row{display:flex;align-items:center}
-  .gchan{flex:1;min-width:0;text-align:left;height:38px;padding:0 10px;border:0;border-radius:10px;background:transparent;color:var(--muted);font:500 14px Inter,sans-serif;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .2s,color .2s}
+  .gchans{width:230px;flex-shrink:0;padding:8px 6px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
+  .gadd{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;margin-bottom:4px;border:1px dashed var(--border);border-radius:10px;background:transparent;color:var(--muted);font:600 13px Inter,sans-serif;cursor:pointer}
+  .gadd:hover{color:var(--text);border-color:var(--muted)}
+  .gcat-row{display:flex;align-items:center;margin-top:8px;border-radius:8px}
+  .gcat{flex:1;min-width:0;display:flex;align-items:center;gap:4px;border:0;background:none;cursor:pointer;font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:6px 4px;text-align:left}
+  .gcat:hover{color:var(--text)}
+  .mgh{display:block;flex-shrink:0;font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:12px 8px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mgh:first-child{padding-top:4px}
+  .gcat .cn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chv{display:grid;transition:transform calc(.25s*var(--spd)) var(--ease)}
+  .chv.shut{transform:rotate(-90deg)}
+  .gkids{display:flex;flex-direction:column;gap:1px}
+  .drop{box-shadow:inset 0 2px 0 var(--accent)}
+  .gcat-row.drop{background:color-mix(in srgb,var(--accent) 15%,transparent);box-shadow:none}
+  .gchan-row{display:flex;align-items:center;border-radius:10px}
+  .gchan-row[draggable="true"]{cursor:grab}
+  .gchan{flex:1;min-width:0;display:flex;align-items:center;gap:6px;text-align:left;height:36px;padding:0 8px;border:0;border-radius:10px;background:transparent;color:var(--muted);font:500 14px Inter,sans-serif;cursor:pointer;white-space:nowrap;transition:background .2s,color .2s}
+  .gchan .ci{display:grid;opacity:.75;flex-shrink:0}
+  .gchan .cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .cmeta{display:grid;opacity:.7;font-size:11px;font-weight:700}
+  .cmeta.lim{display:inline-block;padding:1px 5px;border-radius:6px;background:var(--bg);font-family:'JetBrains Mono',monospace}
+  .cmeta.full{color:var(--danger)}
   .gchan:hover:not(:disabled){background:var(--surface2);color:var(--text)}
   .gchan.on{background:var(--surface2);color:var(--text);font-weight:700}
   .gchan.unread{color:var(--text);font-weight:700}
-  .gchan:disabled{cursor:not-allowed;opacity:.7}
+  .gchan:disabled{cursor:not-allowed;opacity:.6}
   .soon{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--bg);margin-left:4px}
-  .gpen{width:30px;height:30px;flex-shrink:0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;opacity:.6}
-  .gpen:hover{opacity:1;background:var(--surface2)}
-  .gmembers{width:230px;flex-shrink:0;padding:10px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
-  .gmem{width:100%;display:flex;align-items:center;gap:10px;height:44px;padding:0 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:500 14px Inter,sans-serif;cursor:pointer}
-  .gmem:hover{background:var(--surface2)}
+  .gpen{width:28px;height:28px;flex-shrink:0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;display:grid;place-items:center;opacity:0;transition:opacity .15s}
+  .gchan-row:hover .gpen,.gcat-row:hover .gpen,.gpen:focus-visible{opacity:.8}
+  .gpen:hover{opacity:1!important;background:var(--surface2);color:var(--text)}
+  .vin{display:flex;flex-direction:column;gap:1px;padding:0 0 4px 22px}
+  .vwho{display:flex;align-items:center;gap:6px;font:500 12px Inter,sans-serif;color:var(--muted);min-width:0;border:0;background:none;padding:3px 6px;border-radius:8px;cursor:pointer;text-align:left}
+  .vwho:hover{background:var(--surface2);color:var(--text)}
+  .vwho span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vwho .mut{color:var(--danger);display:grid}
+  .slow{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+  .gmembers{width:240px;flex-shrink:0;padding:6px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:1px}
+  .gmem{width:100%;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:500 14px Inter,sans-serif;cursor:pointer;text-align:left}
+  .gmem:hover,.gmem.sel{background:var(--surface2)}
+  .gmem.off{opacity:.5}
+  .gmem.off:hover{opacity:.85}
+  .mn{flex:1;min-width:0;display:flex;flex-direction:column}
+  .mn > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mcs{font-size:11px;color:var(--muted)}
   .grole{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--surface2);color:var(--muted)}
-  .grole.own{background:var(--accent);color:var(--on-accent)}
+  .mpop{position:fixed;z-index:25;background:var(--surface2);box-shadow:0 18px 40px rgba(0,0,0,.5);max-height:calc(100vh - 16px);overflow:auto;animation:mp calc(.22s*var(--spd)) var(--ease)}
+  @keyframes mp{from{opacity:0;transform:translateY(-6px) scale(.97)}}
   /* Clavier ouvert sur téléphone : on garde la place pour les messages. */
   @media (max-height:520px){ .glist,.gchans{display:none} .ghead{display:none} }
   @media (max-width:760px){
     .gbody{flex-direction:column;position:relative}
     .gchans{width:auto;flex-direction:row;align-items:center;overflow-x:auto;overflow-y:hidden;padding:6px;flex:0 0 auto}
-    .gcat{display:none}
+    .gcat-row{display:none}
+    .gadd{flex:0 0 auto;margin:0 4px 0 0;height:36px;padding:0 10px}
+    .gadd span{display:none}
+    .gkids{display:contents}
     .gchan{flex:0 0 auto;max-width:180px}
+    .gpen{display:none}
+    .gchan-row:has(.gchan.on) .gpen{display:grid;opacity:.8}
     .vin{flex-direction:row;padding:0;flex:0 0 auto}
     .vwho span{display:none}
     .gmembers{position:absolute;inset:0;width:auto;z-index:5;box-shadow:0 20px 40px rgba(0,0,0,.5)}

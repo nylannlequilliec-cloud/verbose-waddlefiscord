@@ -126,6 +126,7 @@ export class Engine {
     const ui = this.ui
     ui.state = 'connecting'
     ui.micIssue = null
+    ui.modMuted = false
     this.volume = o.volume
     this.gateOn = o.gate
     this.gate.db = o.gateDb
@@ -199,6 +200,17 @@ export class Engine {
         if (this.room !== room) return
         if (kind === 'audioinput') ui.activeMic = id === 'default' ? '' : id
         if (kind === 'audiooutput') ui.activeOut = id === 'default' ? '' : id
+      })
+      // Un modérateur me coupe le micro (ou me retire le droit de parler / partager) : LiveKit change mes droits.
+      .on(RoomEvent.ParticipantPermissionsChanged, (_prev, p) => {
+        if (this.room !== room || p !== room.localParticipant) return
+        const perm = p.permissions
+        const srcs = perm?.canPublishSources ?? []
+        // 2 = MICROPHONE (protocole LiveKit) ; liste vide = toutes les sources permises.
+        const canMic = !!perm?.canPublish && (srcs.length === 0 || srcs.includes(2))
+        if (ui.modMuted !== !canMic) { ui.modMuted = !canMic; ui.onModMute?.(!canMic) }
+        if (!canMic) room.localParticipant.setMicrophoneEnabled(false).catch(() => {})
+        refresh()
       })
       .on(RoomEvent.AudioPlaybackStatusChanged, () => { if (this.room === room) ui.needsClick = !room.canPlaybackAudio })
       .on(RoomEvent.Reconnecting, () => { if (this.room === room) ui.state = 'reconnecting' })

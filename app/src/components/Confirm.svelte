@@ -26,7 +26,7 @@
 {/if}
 
 <style>
-  .cfm{position:fixed;left:50%;bottom:calc(22px + env(safe-area-inset-bottom));z-index:45;width:min(520px,calc(100% - 24px));transform:translateX(-50%);display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 14px 14px 18px;border-radius:18px;background:var(--surface);border:1px solid var(--border);box-shadow:0 0 0 1px color-mix(in srgb,var(--danger) 35%,transparent),0 22px 50px rgba(0,0,0,.55);animation:cfmIn calc(.45s*var(--spd)) var(--ease) both}
+  .cfm{position:fixed;left:50%;bottom:calc(22px + env(safe-area-inset-bottom));z-index:70;width:min(520px,calc(100% - 24px));transform:translateX(-50%);display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 14px 14px 18px;border-radius:18px;background:var(--surface);border:1px solid var(--border);box-shadow:0 0 0 1px color-mix(in srgb,var(--danger) 35%,transparent),0 22px 50px rgba(0,0,0,.55);animation:cfmIn calc(.45s*var(--spd)) var(--ease) both}
   .cfm-tx{flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:4px}
   .cfm-tx b{font:700 16px 'Space Grotesk',sans-serif}
   .cfm-tx p{margin:0;font-size:13px;line-height:1.45;color:var(--muted)}

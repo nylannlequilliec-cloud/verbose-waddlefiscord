@@ -1,5 +1,6 @@
 // État global de l'app (runes Svelte 5). Ce qui vient du serveur + les réglages locaux.
-import { Api, ApiError, Gateway, normalizeServer, type Channel, type Conversation, type Friends, type Guild, type Message, type ServerEvent, type User, type VoiceState } from './api'
+import { Api, ApiError, Gateway, normalizeServer, type Channel, type ChannelPatch, type Conversation, type Friends, type Guild, type GuildEmoji, type GuildPatch, type Member, type MemberPatch, type Message, type RolePatch, type ServerEvent, type User, type VoiceState } from './api'
+import { P, canC, chanPerms, has, timedOut, topColor } from './perms'
 import { THEMES, toCode, DEFAULT_GRAD, type Theme, type Grad } from './theme'
 import { STATUS, type PresenceStatus, type ShownStatus, type CustomStatus, type Profile, type ProfilePatch } from './profile'
 import { load, loadRaw, save, PAL, blip, comboMatch } from './util'
@@ -84,6 +85,7 @@ const VOICE_ENDED: Record<string, string> = {
   kicked: 'Tu as été retiré de l\'appel',
   left: 'Appel terminé : tu as quitté le groupe ou le serveur',
   replaced: 'Appel quitté : tu en as rejoint un autre',
+  moderated: 'Un modérateur t\'a sorti du salon vocal',
 }
 /** Nom lisible d'une touche hors caractère (Espace, Verr. Maj, F8…). Les lettres sont lues à la capture. */
 export function keyName(code: string): string {
@@ -133,6 +135,15 @@ class Store {
 
   // --- serveurs (communautés)
   guilds = $state<Guild[]>([])
+  /** Membres des serveurs déjà ouverts (surnoms, rôles, couleurs) : par serveur. */
+  guildMembers = $state<Record<string, Member[]>>({})
+  /** Dernier envoi dans un salon en mode lent : pour le compte à rebours. */
+  lastSent = $state<Record<string, number>>({})
+  /** Paramètres du serveur ouverts en plein écran (id du serveur). */
+  guildSettings = $state<string | null>(null)
+  /** Salon dont on règle les paramètres. */
+  chanSettings = $state<string | null>(null)
+  private membersT: Record<string, ReturnType<typeof setTimeout>> = {}
   guild = $state<string | null>(localStorage.getItem('fiscord.guild'))
   chan = $state<string | null>(localStorage.getItem('fiscord.chan'))
 
@@ -232,6 +243,10 @@ class Store {
       else if (why === 'removed') this.endCall()
       // Connexion perdue : on prévient le serveur, sinon les autres nous croient encore là.
       else { this.toast('Appel coupé (connexion perdue)'); this.endCall(true) }
+    }
+    voice.onModMute = (muted) => {
+      if (muted) { this.mic = false; this.toast('Un modérateur t\'a coupé le micro') }
+      else this.toast('Un modérateur a rétabli ton micro')
     }
     for (const [id, u] of Object.entries(this.userVol)) voice.setUserVolume(id, u.m ? 0 : u.v)
     // Micro / casque branché ou débranché : on suit (et on revient à l'appareil choisi quand il revient).
@@ -359,6 +374,38 @@ class Store {
   private channelOf(convId: string): Channel | undefined {
     for (const g of this.guilds) for (const c of g.channels) if (c.conversation_id === convId) return c
   }
+  /** Le salon et son serveur derrière une conversation (rien pour une discussion privée). */
+  chanCtx(convId: string | null | undefined): { g: Guild; c: Channel } | null {
+    if (!convId) return null
+    for (const g of this.guilds) for (const c of g.channels) if (c.conversation_id === convId) return { g, c }
+    return null
+  }
+  /** Ce que je peux faire dans une conversation (discussion privée : tout, sauf gérer les messages des autres). */
+  convCan(convId: string | null | undefined, bit: number): boolean {
+    const x = this.chanCtx(convId)
+    if (!x) return bit !== P.MANAGE_MESSAGES
+    if (bit !== P.VIEW && timedOut(x.g.timeout_until, this.now) && !has(chanPerms(x.g, x.c), P.ADMIN)) return false
+    return canC(x.g, x.c, bit)
+  }
+  blockedIds = $derived(new Set((this.friends.blocked ?? []).map((u) => u.id)))
+  memberOf(gid: string, uid: string): Member | undefined { return this.guildMembers[gid]?.find((m) => m.user.id === uid) }
+  /** Nom affiché dans un serveur : surnom, sinon nom. */
+  nameIn(gid: string | null | undefined, uid: string): string {
+    const m = gid ? this.memberOf(gid, uid) : undefined
+    return m?.nick || m?.user.display_name || this.user(uid)?.display_name || '…'
+  }
+  /** Couleur du plus haut rôle coloré. */
+  colorIn(gid: string | null | undefined, uid: string): string | null {
+    if (!gid) return null
+    const g = this.guilds.find((x) => x.id === gid)
+    return topColor(g, this.memberOf(gid, uid)?.roles)
+  }
+  /** Tous les emojis de mes serveurs, par id (pour les afficher n'importe où). */
+  emojiById = $derived.by(() => {
+    const m: Record<string, GuildEmoji> = {}
+    for (const g of this.guilds) for (const e of g.emojis ?? []) m[e.id] = e
+    return m
+  })
 
   // ---------- session
   async auth(mode: 'login' | 'register', server: string, username: string, password: string, invite: string, display?: string) {
@@ -565,6 +612,10 @@ class Store {
     this.msgs = {}
     this.users = []
     this.guilds = []
+    this.guildMembers = {}
+    this.lastSent = {}
+    this.guildSettings = null
+    this.chanSettings = null
     this.endCall()
     this.voiceStates = {}
     this.dismissRing()
@@ -587,6 +638,8 @@ class Store {
   async requestFriend(username: string) { await this.api.requestFriend(username); await this.loadFriends() }
   async acceptFriend(id: string) { await this.api.acceptFriend(id); await this.loadFriends() }
   async removeFriend(id: string) { await this.api.removeFriend(id); await this.loadFriends() }
+  async block(id: string) { await this.api.block(id); await this.loadFriends() }
+  async unblock(id: string) { await this.api.unblock(id); await this.loadFriends() }
   private async loadFriends() {
     try {
       const [friends, users] = await Promise.all([this.api.friends(), this.api.users()])
@@ -656,6 +709,15 @@ class Store {
     const m = await this.api.send(conv, text, replyTo)
     // On l'affiche tout de suite, même si le temps réel est coupé (le doublon est ignoré).
     this.addMessage(m, true)
+    this.lastSent[conv] = Date.now()
+  }
+  /** Secondes à attendre avant de pouvoir réécrire (mode lent), 0 sinon. */
+  slowLeft(convId: string | null | undefined): number {
+    const x = this.chanCtx(convId)
+    const secs = x?.c.slowmode_secs ?? 0
+    if (!x || !secs || has(chanPerms(x.g, x.c), P.MANAGE_MESSAGES) || has(chanPerms(x.g, x.c), P.MANAGE_CHANNELS)) return 0
+    const last = this.lastSent[convId!] ?? 0
+    return Math.max(0, Math.ceil((last + secs * 1000 - this.now) / 1000))
   }
 
   // ---------- chat riche : modifier, supprimer, réagir
@@ -669,7 +731,16 @@ class Store {
     this.putMessage(await this.api.react(m.id, emoji, on))
   }
   /** Mentionné (@monpseudo) dans ce texte ? */
-  mentionsMe(text: string) { return mentions(text, this.me?.username) }
+  mentionsMe(text: string, convId?: string) {
+    if (mentions(text, this.me?.username)) return true
+    const x = this.chanCtx(convId)
+    if (!x || !text.includes('@')) return false
+    if (/(^|\s)@(everyone|here)\b/i.test(text)) return true
+    const mine = new Set(x.g.my_roles ?? [])
+    return (x.g.roles ?? []).some((r) => mine.has(r.id) && new RegExp(`(^|\\s)@${r.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w])`, 'i').test(text))
+  }
+  async pinMessage(m: Message, on: boolean) { this.putMessage(await this.api.pin(m.id, on)) }
+  pins(conv: string) { return this.api.pins(conv) }
 
   /** Remplace un message déjà connu (modifié ou réactions changées). */
   private putMessage(m: Message) {
@@ -744,7 +815,7 @@ class Store {
       if (watching) this.markRead(m.conversation_id)
       else if (!fromMe) {
         ch.unread = (ch.unread || 0) + 1
-        if (this.prefs.guildAll || this.mentionsMe(m.content)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
+        if (this.prefs.guildAll || this.mentionsMe(m.content, m.conversation_id)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
       }
       return
     }
@@ -804,6 +875,7 @@ class Store {
         break
       case 'guilds_changed':
         this.loadGuilds()
+        if (this.guildMembers[e.guild_id]) this.loadMembers(e.guild_id, true)
         break
       case 'guild_removed':
         // Exclu, banni, ou serveur supprimé : si j'étais dans un de ses salons vocaux, je raccroche.
@@ -942,15 +1014,46 @@ class Store {
     this.guilds = this.guilds.filter((g) => g.id !== id)
     if (this.guild === id) this.pickGuild(this.guilds[0]?.id ?? null)
   }
-  async createChannel(name: string, kind: 'text' | 'voice') {
+  async createChannel(name: string, kind: 'text' | 'voice' | 'category', parent?: string | null) {
     if (!this.guild) return
-    const c = await this.api.createChannel(this.guild, name, kind)
+    const c = await this.api.createChannel(this.guild, name, kind, parent)
     await this.loadGuilds()
     if (kind === 'text') this.pickChannel(c.id)
+    return c
   }
-  async editChannel(id: string, patch: { name?: string; topic?: string }) { await this.api.editChannel(id, patch); await this.loadGuilds() }
+  async editChannel(id: string, patch: ChannelPatch) { await this.api.editChannel(id, patch); await this.loadGuilds() }
   async deleteChannel(id: string) { await this.api.deleteChannel(id); await this.loadGuilds() }
   members(id: string) { return this.api.members(id) }
+  /** Charge (ou recharge) les membres d'un serveur dans le cache. `soon` : regroupe les rafales d'événements. */
+  loadMembers(gid: string, soon = false) {
+    clearTimeout(this.membersT[gid])
+    const run = () => this.api.members(gid).then((m) => { this.guildMembers[gid] = m }).catch(() => {})
+    if (soon) this.membersT[gid] = setTimeout(run, 250)
+    else return run()
+  }
+  async updateGuild(id: string, patch: GuildPatch) { this.upsertGuild(await this.api.updateGuild(id, patch)) }
+  async updateMember(g: string, u: string, patch: MemberPatch) { await this.api.updateMember(g, u, patch); await this.loadMembers(g) }
+  async disconnect(g: string, u: string) { await this.api.disconnect(g, u) }
+  async orderChannels(g: string, items: { id: string; position: number; parent_id: string | null }[]) {
+    // Tout de suite à l'écran, puis la vraie liste du serveur.
+    const gi = this.guilds.find((x) => x.id === g)
+    if (gi) for (const it of items) { const c = gi.channels.find((x) => x.id === it.id); if (c) { c.position = it.position; c.parent_id = it.parent_id } }
+    try { await this.api.orderChannels(g, items) } finally { await this.loadGuilds() }
+  }
+  async putOverwrite(chan: string, target: string, kind: 'role' | 'member', allow: number, deny: number) { await this.api.putOverwrite(chan, target, kind, allow, deny); await this.loadGuilds() }
+  async deleteOverwrite(chan: string, target: string) { await this.api.deleteOverwrite(chan, target); await this.loadGuilds() }
+  auditLog(g: string) { return this.api.auditLog(g) }
+  async createRole(g: string, patch: RolePatch & { name: string }) { const r = await this.api.createRole(g, patch); await this.loadGuilds(); return r }
+  async updateRole(id: string, patch: RolePatch) { await this.api.updateRole(id, patch); await this.loadGuilds() }
+  async deleteRole(id: string) { await this.api.deleteRole(id); await this.loadGuilds() }
+  async orderRoles(g: string, ids: string[]) { await this.api.orderRoles(g, ids); await this.loadGuilds() }
+  async createEmoji(g: string, name: string, file: File) {
+    const up = await this.api.upload(file, file.name)
+    await this.api.createEmoji(g, name, up.id)
+    await this.loadGuilds()
+  }
+  async renameEmoji(id: string, name: string) { await this.api.renameEmoji(id, name); await this.loadGuilds() }
+  async deleteEmoji(id: string) { await this.api.deleteEmoji(id); await this.loadGuilds() }
   setRole(g: string, u: string, r: 'owner' | 'admin' | 'member') { return this.api.setRole(g, u, r) }
   kick(g: string, u: string) { return this.api.kick(g, u) }
   ban(g: string, u: string) { return this.api.ban(g, u) }
@@ -1055,6 +1158,7 @@ class Store {
 
   async toggleMic() {
     const next = !this.mic
+    if (next && voice.modMuted) { this.toast('Un modérateur a coupé ton micro sur ce serveur'); return }
     if (next && this.deaf) { this.deaf = false; voice.setVolume(this.prefs.outVol / 100) }
     this.mic = next
     // Rallumer le micro redemande l'accès à chaque fois : après un refus, on peut toujours réessayer.
@@ -1328,6 +1432,7 @@ class Store {
   async sendWithFiles(text: string, conv: string, replyTo: string | null | undefined, ids: string[]) {
     const m = await this.api.sendMedia(conv, text, replyTo, ids)
     this.addMessage(m, true)
+    this.lastSent[conv] = Date.now()
   }
   unfurl(url: string) { return this.api.unfurl(url) }
   gifs(q = '') { return this.api.gifs(q) }

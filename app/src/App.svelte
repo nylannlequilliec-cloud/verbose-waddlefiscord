@@ -19,6 +19,14 @@
   import Communautes from './screens/Communautes.svelte'
 
   import Skeleton from './components/Skeleton.svelte'
+  import Confirm from './components/Confirm.svelte'
+  // Paramètres d'un serveur / d'un salon (plein écran) : chargés à la première ouverture.
+  const loadGs = () => import('./components/ServerSettings.svelte')
+  const loadCs = () => import('./components/ChannelSettings.svelte')
+  let gsMod = $state<Awaited<ReturnType<typeof loadGs>> | null>(null)
+  let csMod = $state<Awaited<ReturnType<typeof loadCs>> | null>(null)
+  $effect(() => { if (app.guildSettings && !gsMod) loadGs().then((m) => (gsMod = m)) })
+  $effect(() => { if (app.chanSettings && !csMod) loadCs().then((m) => (csMod = m)) })
 
   updater.start()
   // Session enregistrée : on réaffiche tout de suite la dernière session (cache), le serveur suit derrière.
@@ -88,8 +96,11 @@
         {:else if settingsMod}<settingsMod.default />{:else}<div class="card flat" style="max-width:900px;margin:0 auto;padding:20px"><Skeleton kind="page" n={7} label="Chargement des paramètres" /></div>{/if}
       {/key}
     </main>
+    {#if app.guildSettings && gsMod}<gsMod.default />{/if}
+    {#if app.chanSettings && csMod}<csMod.default />{/if}
     <Ring />
     <ProfileCard />
+    <Confirm />
     {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
     <!-- Le squelette de démarrage (index.html) reste affiché par-dessus. -->

@@ -11,6 +11,8 @@ export interface Message {
   edited_at?: string | null; reply_to?: ReplyRef | null; reactions?: Reaction[]
   /** Fichiers joints (lot 2 ; absents sur un ancien serveur). */
   attachments?: Attachment[]
+  /** Épinglé dans la discussion (lot 3). */
+  pinned?: boolean
 }
 /** Fichier envoyé : `url` est relative au serveur (/files/{id}/{nom}). */
 export interface Attachment { id: string; url: string; filename: string; mime: string; size: number; width?: number | null; height?: number | null }
@@ -30,19 +32,44 @@ export interface Conversation {
   id: string; name: string | null; is_group: boolean; is_default: boolean
   members: User[]; last_message: Message | null; unread: number
 }
-export interface Friends { friends: User[]; incoming: User[]; outgoing: User[] }
-export type Relation = 'none' | 'friend' | 'incoming' | 'outgoing'
+export interface Friends { friends: User[]; incoming: User[]; outgoing: User[]; blocked?: User[] }
+export type Relation = 'none' | 'friend' | 'incoming' | 'outgoing' | 'blocked'
 export interface SearchHit extends User { relation: Relation }
 
 export type Role = 'owner' | 'admin' | 'member'
+/** Droit d'un rôle ou d'un membre sur un salon : `allow` et `deny` sont des masques de permissions. */
+export interface Overwrite { channel_id: string; target_kind: 'role' | 'member'; target_id: string; allow: number; deny: number }
 export interface Channel {
-  id: string; guild_id: string; name: string; topic: string; kind: 'text' | 'voice'
+  id: string; guild_id: string; name: string; topic: string; kind: 'text' | 'voice' | 'category'
   position: number; conversation_id: string | null; unread: number
+  /** Lot 3 (absents sur un ancien serveur). */
+  parent_id?: string | null; slowmode_secs?: number; user_limit?: number
+  /** Mes permissions effectives sur ce salon. */
+  perms?: number
+  /** Seulement pour ceux qui gèrent les salons ou les rôles. */
+  overwrites?: Overwrite[]
 }
-export interface Guild { id: string; name: string; owner_id: string; my_role: Role; member_count: number; channels: Channel[] }
-export interface Member { user: User; role: Role }
+export interface GuildRole { id: string; guild_id: string; name: string; color: string | null; perms: number; position: number; hoist: boolean; mentionable: boolean }
+export interface GuildEmoji { id: string; guild_id: string; name: string; url: string }
+export interface Guild {
+  id: string; name: string; owner_id: string; my_role: Role; member_count: number; channels: Channel[]
+  /** Lot 3 (absents sur un ancien serveur). */
+  description?: string; icon_url?: string | null; banner_url?: string | null; everyone_perms?: number
+  timeout_until?: string | null; nick?: string | null
+  my_perms?: number; my_rank?: number; my_roles?: string[]
+  roles?: GuildRole[]; emojis?: GuildEmoji[]
+}
+export interface Member {
+  user: User; role: Role
+  nick?: string | null; roles?: string[]; timeout_until?: string | null; voice_muted?: boolean; joined_at?: string
+}
 export interface Invite { code: string; guild_id: string; created_by: string; expires_at: string | null; max_uses: number | null; uses: number }
-export interface InvitePreview { code: string; guild_id: string; guild_name: string; member_count: number; already_member: boolean }
+export interface InvitePreview { code: string; guild_id: string; guild_name: string; member_count: number; already_member: boolean; icon_url?: string | null; description?: string }
+export interface AuditEntry { id: string; actor_id: string | null; action: string; target_id: string | null; target_name: string; details: Record<string, unknown>; created_at: string }
+export interface GuildPatch { name?: string; description?: string; icon_id?: string | null; banner_id?: string | null; everyone_perms?: number }
+export interface MemberPatch { role?: Role; nick?: string | null; roles?: string[]; timeout_secs?: number | null; mute?: boolean }
+export interface RolePatch { name?: string; color?: string | null; perms?: number; hoist?: boolean; mentionable?: boolean }
+export interface ChannelPatch { name?: string; topic?: string; parent_id?: string | null; slowmode_secs?: number; user_limit?: number }
 
 export type ServerEvent =
   | { type: 'hello'; user: User; online: string[] }
@@ -150,6 +177,8 @@ export class Api {
   requestFriend(username: string) { return this.req('POST', '/api/friends', { username }) }
   acceptFriend(id: string) { return this.req('POST', `/api/friends/${id}/accept`) }
   removeFriend(id: string) { return this.req('DELETE', `/api/friends/${id}`) }
+  block(id: string) { return this.req('PUT', `/api/blocks/${id}`) }
+  unblock(id: string) { return this.req('DELETE', `/api/blocks/${id}`) }
   conversations() { return this.req<Conversation[]>('GET', '/api/conversations') }
   createConversation(member_ids: string[], name?: string) {
     return this.req<Conversation>('POST', '/api/conversations', { member_ids, name })
@@ -175,16 +204,40 @@ export class Api {
   guilds() { return this.req<Guild[]>('GET', '/api/guilds') }
   createGuild(name: string) { return this.req<Guild>('POST', '/api/guilds', { name }) }
   renameGuild(id: string, name: string) { return this.req<Guild>('PATCH', `/api/guilds/${id}`, { name }) }
+  updateGuild(id: string, patch: GuildPatch) { return this.req<Guild>('PATCH', `/api/guilds/${id}`, patch) }
   deleteGuild(id: string) { return this.req('DELETE', `/api/guilds/${id}`) }
   members(id: string) { return this.req<Member[]>('GET', `/api/guilds/${id}/members`) }
   leaveGuild(id: string) { return this.req('DELETE', `/api/guilds/${id}/members/me`) }
   setRole(id: string, user: string, role: Role) { return this.req('PATCH', `/api/guilds/${id}/members/${user}`, { role }) }
+  updateMember(id: string, user: string, patch: MemberPatch) { return this.req('PATCH', `/api/guilds/${id}/members/${user}`, patch) }
+  disconnect(id: string, user: string) { return this.req('POST', `/api/guilds/${id}/members/${user}/disconnect`) }
   kick(id: string, user: string) { return this.req('DELETE', `/api/guilds/${id}/members/${user}`) }
   ban(id: string, user: string) { return this.req('PUT', `/api/guilds/${id}/bans/${user}`) }
   unban(id: string, user: string) { return this.req('DELETE', `/api/guilds/${id}/bans/${user}`) }
   bans(id: string) { return this.req<User[]>('GET', `/api/guilds/${id}/bans`) }
-  createChannel(id: string, name: string, kind: 'text' | 'voice') { return this.req<Channel>('POST', `/api/guilds/${id}/channels`, { name, kind }) }
-  editChannel(id: string, patch: { name?: string; topic?: string }) { return this.req<Channel>('PATCH', `/api/channels/${id}`, patch) }
+  createChannel(id: string, name: string, kind: 'text' | 'voice' | 'category', parent_id?: string | null) {
+    return this.req<Channel>('POST', `/api/guilds/${id}/channels`, parent_id ? { name, kind, parent_id } : { name, kind })
+  }
+  editChannel(id: string, patch: ChannelPatch) { return this.req<Channel>('PATCH', `/api/channels/${id}`, patch) }
+  /** Nouvel ordre (et catégorie) des salons. */
+  orderChannels(id: string, items: { id: string; position: number; parent_id: string | null }[]) {
+    return this.req('PUT', `/api/guilds/${id}/channels/order`, items)
+  }
+  putOverwrite(chan: string, target: string, kind: 'role' | 'member', allow: number, deny: number) {
+    return this.req('PUT', `/api/channels/${chan}/overwrites/${target}`, { kind, allow, deny })
+  }
+  deleteOverwrite(chan: string, target: string) { return this.req('DELETE', `/api/channels/${chan}/overwrites/${target}`) }
+  auditLog(id: string, limit = 100) { return this.req<AuditEntry[]>('GET', `/api/guilds/${id}/audit-log?limit=${limit}`) }
+  createRole(id: string, patch: RolePatch & { name: string }) { return this.req<GuildRole>('POST', `/api/guilds/${id}/roles`, patch) }
+  updateRole(role: string, patch: RolePatch) { return this.req<GuildRole>('PATCH', `/api/roles/${role}`, patch) }
+  deleteRole(role: string) { return this.req('DELETE', `/api/roles/${role}`) }
+  /** `ids` : tous les rôles, du plus bas au plus haut. */
+  orderRoles(id: string, ids: string[]) { return this.req('PUT', `/api/guilds/${id}/roles/order`, { ids }) }
+  createEmoji(id: string, name: string, upload_id: string) { return this.req<GuildEmoji>('POST', `/api/guilds/${id}/emojis`, { name, upload_id }) }
+  renameEmoji(emoji: string, name: string) { return this.req('PATCH', `/api/emojis/${emoji}`, { name }) }
+  deleteEmoji(emoji: string) { return this.req('DELETE', `/api/emojis/${emoji}`) }
+  pin(msg: string, on: boolean) { return this.req<Message>(on ? 'PUT' : 'DELETE', `/api/messages/${msg}/pin`) }
+  pins(conv: string) { return this.req<Message[]>('GET', `/api/conversations/${conv}/pins`) }
   deleteChannel(id: string) { return this.req('DELETE', `/api/channels/${id}`) }
   createInvite(id: string, max_age_secs?: number | null, max_uses?: number | null) {
     const body: Record<string, unknown> = {}

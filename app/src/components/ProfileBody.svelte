@@ -7,6 +7,7 @@
   import Effect from './Effect.svelte'
   import CodeSandbox from './CodeSandbox.svelte'
   import Icon from './Icon.svelte'
+  import { ask } from '../lib/ui-helpers.svelte'
 
   let { p, preview = false, avatarSrc = undefined, mutual = null }:
     { p: Profile; preview?: boolean; avatarSrc?: string; mutual?: number | null } = $props()
@@ -40,6 +41,15 @@
   const call = () => act(async () => { app.closeProfile(); await app.openDm(p.id); if (app.conv) await app.joinCall(app.conv) })
   const addFriend = () => act(async () => { await app.requestFriend(p.username); app.toast('Demande d\'ami envoyée') })
   const accept = () => act(async () => { await app.acceptFriend(p.id); app.toast('Vous êtes amis') })
+  const blocked = $derived(app.blockedIds.has(p.id))
+  async function block() {
+    if (!(await ask({ title: `Bloquer ${p.display_name} ?`, text: 'Il ne pourra plus t\'écrire en privé ni t\'appeler, et ses messages seront masqués dans les serveurs.', ok: 'Bloquer', danger: true }))) return
+    act(async () => { await app.block(p.id); app.toast(`${p.display_name} est bloqué`) })
+  }
+  async function unfriend() {
+    if (!(await ask({ title: `Retirer ${p.display_name} de tes amis ?`, ok: 'Retirer', danger: true }))) return
+    act(async () => { await app.removeFriend(p.id); app.toast('Retiré de tes amis') })
+  }
 </script>
 
 <article class="pcard" style="--pa:{accent};--on-pa:{onColor(accent)}" aria-label="Profil de {p.display_name}">
@@ -67,9 +77,16 @@
           <button class="btn pa" onclick={message} disabled={busy}><Icon name="chat" size={16} />Message</button>
           <button class="btn" onclick={call} disabled={busy}><Icon name="phone" size={16} />Appeler</button>
           {#if incoming}<button class="btn" onclick={accept} disabled={busy}><Icon name="check" size={16} />Accepter en ami</button>
-          {:else if !isFriend}<button class="btn" onclick={addFriend} disabled={busy || pending}><Icon name="plus" size={16} />{pending ? 'Demande envoyée' : 'Ajouter en ami'}</button>{/if}
+          {:else if !isFriend && !blocked}<button class="btn" onclick={addFriend} disabled={busy || pending}><Icon name="plus" size={16} />{pending ? 'Demande envoyée' : 'Ajouter en ami'}</button>{/if}
         {/if}
       </div>
+      {#if !me}
+        <div class="more">
+          {#if isFriend}<button onclick={unfriend} disabled={busy}>Retirer l'ami</button>{/if}
+          {#if blocked}<button onclick={() => act(async () => { await app.unblock(p.id); app.toast('Débloqué') })} disabled={busy}>Débloquer</button>
+          {:else}<button class="dg" onclick={block} disabled={busy}>Bloquer</button>{/if}
+        </div>
+      {/if}
       {#if app.prefs.devMode}<button class="cid" onclick={() => navigator.clipboard?.writeText(p.id).then(() => app.toast('Identifiant copié'))}>ID : {p.id}</button>{/if}
     {/if}
   </div>
@@ -96,6 +113,10 @@
   .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
   .acts .btn{flex:1 1 auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--surface2);color:var(--text);height:40px;padding:0 12px}
   .acts .btn.pa{background:var(--pa);color:var(--on-pa)}
+  .more{display:flex;gap:4px;justify-content:flex-end;margin-top:6px}
+  .more button{border:0;background:none;color:var(--muted);font:600 12px Inter,sans-serif;cursor:pointer;padding:4px 8px;border-radius:8px}
+  .more button:hover{background:var(--surface2);color:var(--text)}
+  .more .dg:hover{color:var(--danger)}
   .cid{margin-top:8px;border:0;background:none;color:var(--muted);font:11px 'JetBrains Mono',monospace;cursor:copy;text-align:left;padding:0}
   @keyframes pop{from{transform:scale(.6) rotate(-8deg);opacity:0}to{transform:none;opacity:1}}
 </style>

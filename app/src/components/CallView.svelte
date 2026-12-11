@@ -196,7 +196,7 @@
     </span>
     {@render pttChip()}
     {#if voice.needsClick}<button class="cb snd" onclick={() => voice.unlock()} aria-label="Activer le son" title="Activer le son">Son</button>{/if}
-    <button class="cb sm" class:off={!app.mic} class:warn={!!voice.micIssue} onclick={() => app.toggleMic()} aria-pressed={!app.mic} aria-label="Couper le micro" title={voice.micIssue ? voice.micIssue.text : 'Micro'}><span class="sl"></span><Icon name="mic" size={18} /></button>
+    <button class="cb sm" class:off={!app.mic} class:warn={!!voice.micIssue || voice.modMuted} onclick={() => app.toggleMic()} aria-pressed={!app.mic} aria-label="Couper le micro" title={voice.modMuted ? "Micro coupé par un modérateur" : voice.micIssue ? voice.micIssue.text : "Micro"}><span class="sl"></span><Icon name="mic" size={18} /></button>
     <button class="cb sm end" onclick={() => app.leaveCall()} aria-label="Quitter l'appel" title="Quitter l'appel"><Icon name="hangup" size={18} sw={2.2} /></button>
   </div>
 {:else}

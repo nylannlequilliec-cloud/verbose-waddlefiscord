@@ -92,6 +92,10 @@ export class Voice {
    * lost = réseau, elsewhere = rejoint depuis un autre appareil, removed = sorti par le serveur.
    */
   onDrop: ((why: 'lost' | 'elsewhere' | 'removed') => void) | null = null
+  /** Micro coupé par un modérateur du serveur (on ne peut plus parler tant qu'il ne l'a pas rétabli). */
+  modMuted = $state(false)
+  /** Appelé quand un modérateur coupe ou rétablit mon micro. */
+  onModMute: ((muted: boolean) => void) | null = null
 
   private eng: Engine | null = null
   private loading: Promise<Engine> | null = null

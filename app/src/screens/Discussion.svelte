@@ -5,9 +5,10 @@
   import ChatPanel from '../components/ChatPanel.svelte'
   import CallView from '../components/CallView.svelte'
   import { copyText } from '../lib/notify'
-  import Confirm from '../components/Confirm.svelte'
   import { ask } from '../lib/ui-helpers.svelte'
   import { dismiss } from '../lib/dismiss'
+  import { layer } from '../lib/ui-helpers.svelte'
+  import Pins from '../components/Pins.svelte'
 
   let err = $state('')
   let menu = $state(false)
@@ -15,6 +16,7 @@
   let adding = $state<string[]>([])
   let panel = $state<'' | 'rename' | 'add'>('')
   let copied = $state(false)
+  let pinsOpen = $state(false)
 
   const conv = $derived(app.current)
   const canManage = $derived(!!conv && conv.is_group && !conv.is_default)
@@ -22,7 +24,7 @@
   const inside = $derived(conv ? app.inRoom(conv.id) : [])
   const addable = $derived(conv ? app.friends.friends.filter((f) => !conv.members.some((m) => m.id === f.id)) : [])
 
-  $effect(() => { app.conv; menu = false; panel = ''; err = '' })
+  $effect(() => { app.conv; menu = false; panel = ''; err = ''; pinsOpen = false })
 
   async function doRename(e: Event) {
     e.preventDefault()
@@ -68,6 +70,10 @@
           </span>
           <div style="flex:1"></div>
           {#if app.cut}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
+          <div use:layer={{ open: pinsOpen, close: () => (pinsOpen = false) }} style="position:relative">
+            <button class="nb" class:on={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen} aria-label="Messages épinglés" title="Messages épinglés"><Icon name="pin" size={18} /></button>
+            {#if pinsOpen}<div style="position:absolute;right:0;top:48px;z-index:20"><Pins convId={conv.id} onclose={() => (pinsOpen = false)} /></div>{/if}
+          </div>
           {#if !here}
             <button class="btn" class:ringing={inside.length > 0} onclick={() => app.joinCall(conv.id)} disabled={app.joining === conv.id}
               aria-label={inside.length ? `Rejoindre l'appel (${inside.length} dedans)` : 'Appeler'}
@@ -116,7 +122,7 @@
           <div aria-hidden="true" style="width:84px;height:84px;border-radius:26px;background:var(--surface2);display:grid;place-items:center;color:var(--accent)"><Icon name="chat" size={40} /></div>
           {#if app.friends.friends.length}
             <h1 style="margin:0;font:700 22px 'Space Grotesk',sans-serif">Aucune discussion</h1>
-            <p style="margin:0;color:var(--muted);font-size:14px;line-height:1.5">Choisis un ou plusieurs amis dans Contacts, puis « Discuter » ou « Groupe ».</p>
+            <p style="margin:0;color:var(--muted);font-size:14px;line-height:1.5">Choisis un ou plusieurs amis dans l'onglet Amis, puis « Discuter » ou « Groupe ».</p>
             <button class="btn" onclick={() => app.go('con')} style="background:var(--accent);color:var(--on-accent)">Démarrer une discussion</button>
           {:else}
           <h1 style="margin:0;font:700 22px 'Space Grotesk',sans-serif">T'as personne pour l'instant</h1>
@@ -128,5 +134,4 @@
       {/if}
     </div>
   </div>
-  <Confirm />
 </section>

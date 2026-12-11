@@ -35,7 +35,7 @@
       { t: 'range', k: 'radius', l: 'Arrondi des coins', h: 'Cartes, panneaux, bulles', min: 0, max: 28, step: 1, u: 'px' },
       { t: 'range', k: 'sat', l: 'Saturation', h: 'Couleurs plus vives ou plus douces', min: 0, max: 160, step: 5, u: '%' },
       { t: 'sw', k: 'glass', l: 'Effet verre', h: 'Barre et cartes translucides et floutées (plus gourmand)' },
-      { t: 'seg', k: 'startScreen', l: 'Écran au démarrage', o: [['dis', 'Discussion'], ['con', 'Contacts'], ['com', 'Communautés']] },
+      { t: 'seg', k: 'startScreen', l: 'Écran au démarrage', o: [['dis', 'Discussion'], ['con', 'Amis'], ['com', 'Communautés']] },
     ] },
     { tab: 'apparence', title: 'Messages', rows: [
       { t: 'range', k: 'fontSize', l: 'Taille du texte', h: 'Dans les discussions', min: 12, max: 20, step: 1, u: 'px' },

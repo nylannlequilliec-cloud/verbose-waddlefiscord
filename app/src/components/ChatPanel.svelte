@@ -18,6 +18,7 @@
   import { MAX_BYTES, MAX_FILES, fmtSize, kindOf, prepare, seedUnfurl, type Kind, type MediaItem } from '../lib/media'
   import Lightbox from './Lightbox.svelte'
   import GifPicker from './GifPicker.svelte'
+  import { P, timedOut } from '../lib/perms'
 
   let { convId, placeholder = 'Écris un message…', empty = 'Aucun message. Lance la discussion !' }: { convId: string; placeholder?: string; empty?: string } = $props()
 
@@ -48,7 +49,9 @@
   // Mentions : liste filtrée en tapant @
   let atQuery = $state<string | null>(null)
   let atIdx = $state(0)
-  let guildMembers = $state<{ gid: string; users: User[] } | null>(null)
+  /** Sélecteur d'emojis du champ de saisie (insère dans le texte). */
+  let emoOpen = $state(false)
+  let emoBtn = $state<HTMLButtonElement>()
   // Position dans la liste, non-lus
   let atBottom = $state(true)
   let farUp = $state(false)
@@ -77,7 +80,7 @@
   const typers = $derived.by(() => {
     const t = app.typing[convId]
     if (!t || !app.prefs.typing) return ''
-    const names = Object.keys(t).filter((id) => id !== app.me?.id).map((id) => app.user(id)?.display_name ?? '?')
+    const names = Object.keys(t).filter((id) => id !== app.me?.id && !app.blockedIds.has(id)).map((id) => app.nameIn(gid, id))
     if (!names.length) return ''
     return names.length === 1 ? `${names[0]} écrit` : names.length === 2 ? `${names[0]} et ${names[1]} écrivent` : 'Plusieurs personnes écrivent'
   })
@@ -104,12 +107,37 @@
     })
   })
 
-  /** Salon de serveur : le serveur, pour les droits de modération et la liste des membres. */
-  const guild = $derived(app.guilds.find((g) => g.channels.some((c) => c.conversation_id === convId)))
-  const canModerate = $derived(guild?.my_role === 'owner' || guild?.my_role === 'admin')
+  /** Salon de serveur : le serveur et le salon, pour les droits et la liste des membres. */
+  const cctx = $derived(app.chanCtx(convId))
+  const guild = $derived(cctx?.g)
+  const gid = $derived(guild?.id ?? null)
+  const canModerate = $derived(!!guild && app.convCan(convId, P.MANAGE_MESSAGES))
+  const canPin = $derived(!guild || canModerate)
+  const canSend = $derived(app.convCan(convId, P.SEND))
+  const canAttach = $derived(app.convCan(convId, P.ATTACH))
+  const canReact = $derived(app.convCan(convId, P.REACT))
+  const isTimedOut = $derived(!!guild && timedOut(guild.timeout_until, app.now) && !app.convCan(convId, P.ADMIN))
+  // Mode lent : compte à rebours après chaque envoi (sauf pour ceux qui gèrent les messages ou les salons).
+  const slowSecs = $derived(guild && cctx && !app.convCan(convId, P.MANAGE_MESSAGES) && !app.convCan(convId, P.MANAGE_CHANNELS) ? cctx.c.slowmode_secs ?? 0 : 0)
+  let nowT = $state(Date.now())
+  $effect(() => {
+    if (!slowSecs || !app.lastSent[convId]) return
+    nowT = Date.now()
+    const t = setInterval(() => (nowT = Date.now()), 500)
+    return () => clearInterval(t)
+  })
+  const slowWait = $derived(slowSecs ? Math.max(0, Math.ceil(((app.lastSent[convId] ?? 0) + slowSecs * 1000 - nowT) / 1000)) : 0)
+  /** Discussion à deux avec quelqu'un que j'ai bloqué : on ne peut plus s'écrire. */
+  const dmBlocked = $derived.by(() => {
+    if (guild) return null
+    const c = app.convs.find((x) => x.id === convId)
+    if (!c || c.is_group) return null
+    const other = c.members.find((u) => u.id !== app.me?.id)
+    return other && app.blockedIds.has(other.id) ? other : null
+  })
   const isMine = (id: string) => id === app.me?.id
   const canDelete = (m: Message) => isMine(m.author_id) || canModerate
-  const nameOf = (id: string) => app.user(id)?.display_name ?? 'Ancien membre'
+  const nameOf = (id: string) => app.nameIn(gid, id)
 
   // --- non-lus : séparateur « Nouveaux messages » au premier non-lu
   /** Non-lus de cette discussion pendant qu'elle est affichée (fenêtre cachée, téléphone verrouillé…). */
@@ -178,24 +206,30 @@
   const candidates = $derived.by((): User[] => {
     const c = app.convs.find((x) => x.id === convId)
     if (c) return c.members
-    return guild && guildMembers?.gid === guild.id ? guildMembers.users : []
+    if (!guild) return []
+    const ms = (app.guildMembers[guild.id] ?? []).map((m) => (m.nick ? { ...m.user, display_name: m.nick } : m.user))
+    // Serveur : @everyone, @here et les rôles mentionnables (tous les rôles si on peut mentionner tout le monde).
+    const all = app.convCan(convId, P.MENTION_EVERYONE)
+    const special: User[] = all ? [{ id: '@everyone', username: 'everyone', display_name: 'Tout le monde' }, { id: '@here', username: 'here', display_name: 'Les gens en ligne' }] : []
+    for (const r of guild.roles ?? []) if (all || r.mentionable) special.push({ id: 'role:' + r.id, username: r.name, display_name: 'Rôle ' + r.name, accent: r.color })
+    return [...ms, ...special]
   })
   // Clé texte stable : la liste des pseudos ne change presque jamais, alors que `app.people` est recalculé à chaque message.
-  const knownKey = $derived([...new Set([...Object.values(app.people), ...candidates].map((u) => u.username))].sort().join('\n'))
+  const knownKey = $derived([...new Set([...Object.values(app.people), ...candidates.filter((u) => !u.id.startsWith('role:'))].map((u) => u.username))].sort().join('\n'))
   const known = $derived(new Set(knownKey.split('\n')))
   const atList = $derived.by(() => {
     if (atQuery === null) return []
     const q = atQuery.toLowerCase()
     return candidates
-      .filter((u) => u.id !== app.me?.id && (u.username.startsWith(q) || u.display_name.toLowerCase().startsWith(q)))
+      .filter((u) => u.id !== app.me?.id && (u.username.toLowerCase().startsWith(q) || u.display_name.toLowerCase().startsWith(q)))
       .slice(0, 6)
   })
   function ensureMembers() {
     const g = guild?.id
-    if (!g || guildMembers?.gid === g) return
-    guildMembers = { gid: g, users: [] }
-    app.members(g).then((l) => { if (guildMembers?.gid === g) guildMembers = { gid: g, users: l.map((x) => x.user) } }).catch(() => { guildMembers = null })
+    if (g && !app.guildMembers[g]) app.loadMembers(g)
   }
+  // Noms (surnoms, couleurs) des auteurs : on charge les membres du serveur dès l'ouverture d'un salon.
+  $effect(() => { if (gid) untrack(() => ensureMembers()) })
   function detectAt() {
     if (!ta) return
     const before = ta.value.slice(0, ta.selectionStart ?? ta.value.length)
@@ -240,6 +274,7 @@
     const files = [...(list ?? [])]
     if (!files.length) return
     if (editing) { app.toast('Termine d\'abord la modification du message'); return }
+    if (!canAttach || !canSend) { app.toast(canSend ? 'Tu ne peux pas joindre de fichiers dans ce salon' : 'Tu ne peux pas écrire ici'); return }
     if (!pendingBy[convId]) pendingBy[convId] = []
     const arr = pendingBy[convId] // le proxy réactif (pas le tableau brut)
     const room = MAX_FILES - arr.length
@@ -287,6 +322,7 @@
     const url = /^https?:/i.test(g.full) ? g.full : app.mediaBase + g.full
     // L'aperçu est connu d'avance : le GIF s'affiche tout de suite, à la bonne taille.
     seedUnfurl({ url, kind: 'image', image: url, title: g.title, width: g.width, height: g.height })
+    if (slowWait > 0) { app.toast(`Mode lent : encore ${slowWait} s`); return }
     try {
       await app.send(url, conv, replyTo?.id)
       replyTo = null; newFrom = null
@@ -304,6 +340,7 @@
     e.preventDefault()
     if (sending) return
     if (editing) return saveEdit()
+    if (slowWait > 0) { err = `Mode lent : encore ${slowWait} s avant ton prochain message.`; return }
     const text = draft.trim()
     const conv = convId
     const files = pending.slice()
@@ -452,6 +489,25 @@
     picker = null; sheet = null; sheetMore = false
     try { await app.toggleReaction(m, emoji) } catch (x) { app.toast((x as Error).message) }
   }
+  async function pin(m: Message) {
+    closeAll()
+    try { await app.pinMessage(m, !m.pinned); app.toast(m.pinned ? 'Message désépinglé' : 'Message épinglé') } catch (x) { app.toast((x as Error).message) }
+  }
+  /** Emoji choisi dans le sélecteur du champ : inséré au curseur. */
+  async function insertEmoji(e: string) {
+    if (!ta) return
+    pushRecent(e)
+    recents = recentEmojis()
+    const a = ta.selectionStart ?? value.length, b = ta.selectionEnd ?? a
+    const next = value.slice(0, a) + e + value.slice(b)
+    setValue(next)
+    await tick()
+    ta.focus()
+    ta.setSelectionRange(a + e.length, a + e.length)
+  }
+  /** Emojis des serveurs (utilisables partout), groupés par serveur. */
+  const serverEmojis = $derived(app.guilds.filter((g) => g.emojis?.length).map((g) => ({ g, list: g.emojis! })))
+  const emoTag = (e: { name: string; id: string }) => `<:${e.name}:${e.id}>`
   async function copy(m: Message) {
     closeAll()
     app.toast((await copyText(m.content)) ? 'Texte copié' : 'Copie impossible')
@@ -465,7 +521,7 @@
     const from = e.currentTarget as HTMLElement
     const r = from.getBoundingClientRect()
     const z = app.prefs.scale / 100
-    const W = 8 * 38 + 18, H = (recents.length ? 2 : 1) * 24 + Math.ceil(EMOJIS.length / 8) * 38 + (recents.length ? 38 : 0) + 20
+    const W = 8 * 38 + 18, H = Math.min(380, (recents.length ? 2 : 1) * 24 + Math.ceil(EMOJIS.length / 8) * 38 + (recents.length ? 38 : 0) + 20 + serverEmojis.reduce((n, s) => n + 24 + Math.ceil(s.list.length / 8) * 38, 0))
     const x = Math.min(Math.max(8, r.right - W), innerWidth - W - 8)
     const y = r.top - H - 6 > 8 ? r.top - H - 6 : Math.min(r.bottom + 6, innerHeight - H - 8)
     confirmDel = null
@@ -515,6 +571,10 @@
     get rovingId() { return roving ?? view.msgs[0]?.id ?? null },
     get known() { return known },
     get canModerate() { return canModerate },
+    get canPin() { return canPin },
+    get canReact() { return canReact && !isTimedOut },
+    get gid() { return gid },
+    pin,
     get joining() { return joining },
     startReply, startEdit, openPicker, copy, react, jump, join, del, pDown, pMove, cancelLp,
     askDelete(m) { picker = null; confirmDel = m.id },
@@ -524,13 +584,19 @@
   }
 </script>
 
-{#snippet emojiGrid(m: Message, cls: string)}
+{#snippet emo(e: string)}{@const c = /^<:([A-Za-z0-9_]{2,32}):([0-9a-f-]{36})>$/.exec(e)}{#if c}{@const x = app.emojiById[c[2]]}{#if x}<img class="cemo" src={app.fileUrl(x.url)} alt=":{c[1]}:">{:else}:{c[1]}:{/if}{:else}{e}{/if}{/snippet}
+{#snippet emojiGrid(m: Message | null, cls: string)}
+  {@const pick = (e: string) => (m ? react(m, e) : insertEmoji(e))}
   {#if recents.length}
     <div class="eh">Récents</div>
-    <div class="eg {cls}">{#each recents as e (e)}<button type="button" class="eb" onclick={() => react(m, e)} aria-label="Réagir avec {e}">{e}</button>{/each}</div>
+    <div class="eg {cls}">{#each recents as e (e)}<button type="button" class="eb" onclick={() => pick(e)} aria-label={m ? `Réagir avec ${e}` : `Insérer ${e}`}>{@render emo(e)}</button>{/each}</div>
   {/if}
+  {#each serverEmojis as s (s.g.id)}
+    <div class="eh">{s.g.name}</div>
+    <div class="eg {cls}">{#each s.list as e (e.id)}<button type="button" class="eb" onclick={() => pick(emoTag(e))} aria-label=":{e.name}:" title=":{e.name}:"><img class="cemo" src={app.fileUrl(e.url)} alt=":{e.name}:" loading="lazy"></button>{/each}</div>
+  {/each}
   <div class="eh">Emojis</div>
-  <div class="eg {cls}">{#each EMOJIS as e (e)}<button type="button" class="eb" onclick={() => react(m, e)} aria-label="Réagir avec {e}">{e}</button>{/each}</div>
+  <div class="eg {cls}">{#each EMOJIS as e (e)}<button type="button" class="eb" onclick={() => pick(e)} aria-label={m ? `Réagir avec ${e}` : `Insérer ${e}`}>{e}</button>{/each}</div>
 {/snippet}
 
 <div class="mwrap">
@@ -563,12 +629,24 @@
   <!-- Annonce des seuls messages qui arrivent (pas de relecture de toute la liste). -->
   <div class="sr" aria-live="polite" aria-atomic="true">{announce}</div>
 </div>
+{#if dmBlocked}
+  <div class="locked msg" role="status">
+    <Icon name="lock" size={18} /><span style="flex:1">Tu as bloqué <b>{dmBlocked.display_name}</b> : vous ne pouvez plus vous écrire ni vous appeler.</span>
+    <button class="btn" onclick={() => app.unblock(dmBlocked.id).catch((x) => app.toast((x as Error).message))} style="height:36px;background:var(--surface);color:var(--text)">Débloquer</button>
+  </div>
+{:else if !canSend || isTimedOut}
+  <div class="locked msg" role="status">
+    <Icon name={isTimedOut ? 'clock' : 'lock'} size={18} />
+    {#if isTimedOut}<span>Tu es exclu temporairement de <b>{guild?.name}</b> jusqu'à {new Date(guild!.timeout_until!).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}. Tu peux lire, mais pas écrire ni réagir.</span>
+    {:else}<span>Tu n'as pas la permission d'envoyer des messages dans ce salon.</span>{/if}
+  </div>
+{:else}
 <form onsubmit={submit} class="composer" class:tt={touch} style="display:flex;gap:8px;padding:10px;border-top:1px solid var(--border);flex-wrap:wrap;align-items:flex-end;position:relative">
   {#if atList.length}
     <div class="atl" role="listbox" aria-label="Mentionner quelqu'un">
       {#each atList as u, i (u.id)}
         <button type="button" role="option" aria-selected={i === atIdx} class="ati" class:on={i === atIdx} onmousedown={(e) => e.preventDefault()} onclick={() => pickMention(u)}>
-          <Avatar name={u.display_name} seed={u.id} size={24} border={0} /><b>{u.display_name}</b><span>@{u.username}</span>
+          {#if u.id.startsWith('@') || u.id.startsWith('role:')}<span class="atsp" style="background:{u.accent ?? 'var(--accent)'}">@</span>{:else}<Avatar name={u.display_name} seed={u.id} id={u.id} size={24} border={0} />{/if}<b>{u.display_name}</b><span>@{u.username}</span>
         </button>
       {/each}
     </div>
@@ -605,7 +683,7 @@
       {/each}
     </ul>
   {/if}
-  {#if !editing}
+  {#if !editing && canAttach}
     <input bind:this={fileIn} type="file" multiple hidden onchange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = '' }} />
     <button type="button" class="ib" onclick={() => fileIn?.click()} aria-label="Joindre des fichiers" title="Joindre des fichiers (ou colle / glisse-les ici)">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9.5" /><path d="M12 8v8M8 12h8" /></svg>
@@ -613,18 +691,25 @@
   {/if}
   <label for="fz-msg" class="sr">{editing ? 'Modifier le message' : 'Message'}</label>
   <textarea bind:this={ta} id="fz-msg" {value} onkeydown={onKey} oninput={onInput} onpaste={onPaste} onclick={detectAt} onblur={() => setTimeout(() => (atQuery = null), 150)} rows="1" maxlength="4000" {placeholder} autocomplete="off" enterkeyhint={touch ? 'enter' : 'send'} style="flex:1;min-width:0;min-height:44px;max-height:140px;border-radius:12px;border:1px solid {editing ? 'var(--accent)' : 'var(--field)'};background:var(--bg);color:var(--text);padding:11px 14px;font:15px Inter,sans-serif;resize:none;field-sizing:content"></textarea>
+  <div class="gifw" use:layer={{ open: emoOpen, close: () => (emoOpen = false), ret: emoBtn }}>
+    <!-- Sur téléphone le clavier a déjà ses emojis : le bouton ne sert que pour ceux du serveur. -->
+    {#if !touch || guild?.emojis?.length}<button bind:this={emoBtn} type="button" class="ib" class:on={emoOpen} onclick={() => (emoOpen = !emoOpen)} aria-expanded={emoOpen} aria-label="Emojis" title="Emojis"><Icon name="smile" size={22} /></button>{/if}
+    {#if emoOpen}<div class="epick in" role="dialog" aria-label="Insérer un emoji">{@render emojiGrid(null, '')}</div>{/if}
+  </div>
   {#if !editing}
     <div class="gifw" use:layer={{ open: gifOpen, close: () => (gifOpen = false), ret: gifBtn }}>
       <button bind:this={gifBtn} type="button" class="ib gifb" class:on={gifOpen} onclick={() => (gifOpen = !gifOpen)} aria-expanded={gifOpen} aria-label="Envoyer un GIF" title="GIF">GIF</button>
       {#if gifOpen}<GifPicker pick={sendGif} />{/if}
     </div>
   {/if}
-  <button class="btn send" class:ed={!!editing} type="submit" aria-label={sendLabel} disabled={sending || !(value.trim() || (!editing && pending.length))}>
-    <span class="sendt">{sendLabel}</span>
+  <button class="btn send" class:ed={!!editing} type="submit" aria-label={slowWait && !editing ? `Mode lent : ${slowWait} s` : sendLabel} disabled={sending || (slowWait > 0 && !editing) || !(value.trim() || (!editing && pending.length))}>
+    <span class="sendt">{slowWait && !editing ? `${slowWait} s` : sendLabel}</span>
     <svg class="sendi" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 20 4l-6 16-2.5-6.5z" /><path d="m11.5 13.5 4-4" /></svg>
   </button>
+  {#if slowSecs && !editing}<p class="slowh"><Icon name="clock" size={12} /> Mode lent : un message toutes les {slowSecs >= 60 ? `${Math.round(slowSecs / 60)} min` : `${slowSecs} s`}{slowWait ? ` · encore ${slowWait} s` : ''}</p>{/if}
   {#if err}<p role="alert" style="flex-basis:100%;margin:0;font-size:13px;color:var(--danger)">{err}</p>{/if}
 </form>
+{/if}
 
 <svelte:window ondragenter={dEnter} ondragover={dOver} ondragleave={dLeave} ondrop={dDrop} />
 {#if lightbox}<Lightbox items={lightbox.items} index={lightbox.i} close={() => (lightbox = null)} />{/if}
@@ -651,14 +736,15 @@
       <button type="button" class="sact danger" onclick={() => del(sm)}><Icon name="trash" size={20} /> Supprimer</button>
       <button type="button" class="sact" onclick={() => (confirmDel = null)}>Annuler</button>
     {:else}
-      <div class="squick">
-        {#each quick as e (e)}<button type="button" class="qe" class:on={iReacted(e, sm)} onclick={() => react(sm, e)} aria-label="Réagir avec {e}">{e}</button>{/each}
+      <div class="squick" hidden={!canReact || isTimedOut}>
+        {#each quick as e (e)}<button type="button" class="qe" class:on={iReacted(e, sm)} onclick={() => react(sm, e)} aria-label="Réagir avec {e}">{@render emo(e)}</button>{/each}
         <button type="button" class="qe more" class:on={sheetMore} onclick={() => (sheetMore = !sheetMore)} aria-expanded={sheetMore} aria-label="Plus d'emojis"><Icon name="smile" size={22} /></button>
       </div>
       {#if sheetMore}<div class="sgrid">{@render emojiGrid(sm, 'big')}</div>{/if}
       <button type="button" class="sact" onclick={() => startReply(sm)}><Icon name="reply" size={20} /> Répondre</button>
       {#if smMine}<button type="button" class="sact" onclick={() => startEdit(sm)}><Icon name="edit" size={20} /> Modifier</button>{/if}
       {#if sm.content}<button type="button" class="sact" onclick={() => copy(sm)}><Icon name="copy" size={20} /> Copier le texte</button>{/if}
+      {#if canPin}<button type="button" class="sact" onclick={() => pin(sm)}><Icon name="pin" size={20} /> {sm.pinned ? 'Désépingler' : 'Épingler'}</button>{/if}
       {#if canDelete(sm)}<button type="button" class="sact danger" onclick={() => (confirmDel = sm.id)}><Icon name="trash" size={20} /> Supprimer</button>{/if}
     {/if}
   </div>
@@ -731,7 +817,14 @@
   /* sélecteur d'emojis */
   .scrim { position: fixed; inset: 0; z-index: 48; background: rgba(0, 0, 0, .45); animation: fade calc(.2s * var(--spd)) both }
   .scrim.clear { background: transparent }
-  .epick { position: fixed; z-index: 49; width: 322px; padding: 8px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 40px rgba(0, 0, 0, .45); animation: up calc(.22s * var(--spd)) var(--ease) both }
+  .locked { display: flex; align-items: center; gap: 10px; margin: 10px; padding: 12px 14px; border-radius: 12px; background: var(--surface2); color: var(--muted); font-size: 14px; border: 1px dashed var(--border) }
+  .locked b { color: var(--text) }
+  .slowh { flex-basis: 100%; margin: 0; display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted) }
+  .atsp { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #0d0e12; font-weight: 800; font-size: 13px; flex-shrink: 0 }
+  :global(.cemo) { width: 1.35em; height: 1.35em; object-fit: contain; vertical-align: -0.3em; display: inline-block }
+  .eb :global(.cemo) { width: 26px; height: 26px; vertical-align: middle }
+  .epick.in { position: absolute; left: auto; right: 10px; bottom: calc(100% + 6px); max-height: 340px; overflow: auto }
+  .epick { position: fixed; z-index: 49; width: 322px; max-width: calc(100vw - 16px); max-height: 380px; overflow: auto; padding: 8px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 40px rgba(0, 0, 0, .45); animation: up calc(.22s * var(--spd)) var(--ease) both }
   .eh { font: 600 11px Inter, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 4px 4px 2px }
   .eg { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px }
   .eb { height: 36px; min-width: 0; padding: 0; border: 0; border-radius: 9px; background: transparent; font-size: 21px; line-height: 1; cursor: pointer; transition: transform calc(.15s * var(--spd)) var(--ease), background .15s }
@@ -759,4 +852,5 @@
   .sact.danger { color: var(--danger) }
   @keyframes sheetUp { from { transform: translateY(100%) } to { transform: none } }
   @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+  #fz-msg::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 </style>

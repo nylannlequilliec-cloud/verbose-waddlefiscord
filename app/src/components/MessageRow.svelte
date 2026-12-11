@@ -13,7 +13,14 @@
     readonly rovingId: string | null
     readonly known: Set<string>
     readonly canModerate: boolean
+    /** Épingler / désépingler (discussions privées : tout le monde ; salons : gérer les messages). */
+    readonly canPin: boolean
+    /** Ajouter une nouvelle réaction (sinon on peut seulement rejoindre une réaction existante). */
+    readonly canReact: boolean
+    /** Serveur du salon (surnoms, couleurs de rôle), null en discussion privée. */
+    readonly gid: string | null
     readonly joining: string
+    pin(m: Message): void
     startReply(m: Message): void
     startEdit(m: Message): void
     openPicker(m: Message, e: MouseEvent): void
@@ -60,9 +67,13 @@
   /** Arrivé en direct (seuls ceux-là sont animés) : figé à la création de la ligne. */
   const live = untrack(() => app.live.has(m.id))
   const mine = $derived(m.author_id === app.me?.id)
-  const who = $derived(app.user(m.author_id)?.display_name ?? 'Ancien membre')
+  const who = $derived(ctx.gid ? app.nameIn(ctx.gid, m.author_id) : app.user(m.author_id)?.display_name ?? 'Ancien membre')
+  const color = $derived(mine ? null : app.colorIn(ctx.gid, m.author_id))
+  /** Auteur bloqué : message replié (comme Discord), dépliable. */
+  const blocked = $derived(app.blockedIds.has(m.author_id))
+  let unveil = $state(false)
   const parts = $derived(messageParts(m.id + '|' + (m.edited_at ?? ''), m.content, ctx.known, app.me?.username ?? ''))
-  const ment = $derived(!mine && app.mentionsMe(m.content))
+  const ment = $derived(!mine && app.mentionsMe(m.content, m.conversation_id))
   const invite = $derived(m.content.includes('fiscord://') ? m.content.match(INVITE)?.[1] : undefined)
   const time = $derived(first ? hhmm(m.created_at, app.prefs.h24) : '')
   const canDelete = $derived(mine || ctx.canModerate)
@@ -78,7 +89,7 @@
   const bubble = $derived(!(files || hideText) || (!!m.content.trim() && !hideText))
   // Réglage « Aperçu des liens » coupé : on garde quand même un message qui n'est qu'un GIF / une image.
   const showEmbeds = $derived(urls.length > 0 && ctx.editingId !== m.id && (app.prefs.embeds || (onlyUrl && mediaLike(urls[0]))))
-  const big = $derived(app.prefs.bigEmoji && !parts && !files && emojiOnly(m.content))
+  const big = $derived(app.prefs.bigEmoji && !files && (!parts || parts.every((p) => p.kind === 'emo' || p.kind === 'txt')) && emojiOnly(m.content))
   /** Spoilers ouverts (par index de morceau). */
   let opened = $state<Set<number>>(new Set())
   const spShow = $derived(app.prefs.spoilers === 'show')
@@ -111,10 +122,18 @@
     flip = (mine ? c.left - r.left : r.right - c.right) < 150
   }
 
-  const reactors = (rx: Reaction) => rx.user_ids.map((id) => app.user(id)?.display_name ?? 'Ancien membre').join(', ')
+  const reactors = (rx: Reaction) => rx.user_ids.map((id) => (ctx.gid ? app.nameIn(ctx.gid, id) : app.user(id)?.display_name ?? 'Ancien membre')).join(', ')
+  /** Emoji de serveur <:nom:id> → image (si on connaît ce serveur), sinon :nom:. */
+  const custom = (e: string) => { const c = /^<:([A-Za-z0-9_]{2,32}):([0-9a-f-]{36})>$/.exec(e); return c ? { name: c[1], e: app.emojiById[c[2]] } : null }
   const iReacted = (rx: Reaction) => !!app.me && rx.user_ids.includes(app.me.id)
 </script>
 
+{#if blocked && !unveil}
+<div class="row mrow blk" data-mid={m.id} role="article" aria-label="Message d'une personne bloquée">
+  <span class="ava"></span>
+  <button type="button" class="blkb" onclick={() => (unveil = true)}>Message d'une personne bloquée · <u>Afficher</u></button>
+</div>
+{:else}
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div bind:this={row} class="row mrow" class:msg={live} class:me={mine} class:flash={ctx.flashId === m.id} class:editing={ctx.editingId === m.id} class:hold class:fl={flip} class:first
   data-mid={m.id} role="article" aria-label="{who}{time ? ', ' + time : ''}" tabindex={ctx.rovingId === m.id ? 0 : -1}
@@ -123,15 +142,15 @@
   <div class="mcol">
     {#if m.reply_to}
       {@const rt = m.reply_to}
-      <button type="button" class="rq" onclick={() => ctx.jump(rt.id)} title="Voir le message d'origine"><span aria-hidden="true">↪</span> <b>{app.user(rt.author_id)?.display_name ?? 'Ancien membre'}</b> <span class="rqt">{rt.content || 'Pièce jointe'}{rt.content.length >= 120 ? '…' : ''}</span></button>
+      <button type="button" class="rq" onclick={() => ctx.jump(rt.id)} title="Voir le message d'origine"><span aria-hidden="true">↪</span> <b>{ctx.gid ? app.nameIn(ctx.gid, rt.author_id) : app.user(rt.author_id)?.display_name ?? 'Ancien membre'}</b> <span class="rqt">{rt.content || 'Pièce jointe'}{rt.content.length >= 120 ? '…' : ''}</span></button>
     {/if}
-    {#if !bubble && first}<div class="mhead"><button type="button" class="who wb" onclick={profile}>{who}</button> <span class="tm">{time}</span></div>{/if}
+    {#if !bubble && first}<div class="mhead"><button type="button" class="who wb" onclick={profile} style:color={color}>{who}</button> <span class="tm">{time}</span>{#if m.pinned}<span class="pinm" title="Épinglé"><Icon name="pin" size={11} /></span>{/if}</div>{/if}
     {#if bubble}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="bub" class:ment class:big
       onpointerdown={touch ? (e) => ctx.pDown(e, m) : undefined} onpointermove={touch ? ctx.pMove : undefined} onpointerup={touch ? ctx.cancelLp : undefined}
       onpointercancel={touch ? ctx.cancelLp : undefined} onpointerleave={touch ? ctx.cancelLp : undefined}
-      oncontextmenu={touch ? (e) => e.preventDefault() : undefined}>{#if first}<button type="button" class="who wb" onclick={profile}>{who}</button> <span class="tm">{time}</span><br>{/if}{#if parts}{#each parts as p, i (i)}{#if p.kind === 'sp'}{#if spShow || opened.has(i)}<span class="sp on">{p.t}</span>{:else}<span class="sp" role="button" tabindex="0" title="Spoiler : clique pour voir" onclick={(e) => { e.stopPropagation(); reveal(i) }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reveal(i) } }}>{p.t}</span>{/if}{:else if p.kind === 'link'}<a href={p.t} onclick={(e) => { e.preventDefault(); openLink(p.t) }} rel="noopener noreferrer">{p.t}</a>{:else if p.kind === 'at'}<span class="at" class:self={p.self}>{p.t}</span>{:else}{p.t}{/if}{/each}{:else}{m.content}{/if}{#if m.edited_at}<span class="edt" title="Modifié le {fullFmt.format(new Date(m.edited_at))}">(modifié)</span>{/if}
+      oncontextmenu={touch ? (e) => e.preventDefault() : undefined}>{#if first}<button type="button" class="who wb" onclick={profile} style:color={color}>{who}</button> <span class="tm">{time}</span>{#if m.pinned}<span class="pinm" title="Épinglé"><Icon name="pin" size={11} /></span>{/if}<br>{:else if m.pinned}<span class="pinm" title="Épinglé"><Icon name="pin" size={11} /></span> {/if}{#if parts}{#each parts as p, i (i)}{#if p.kind === 'sp'}{#if spShow || opened.has(i)}<span class="sp on">{p.t}</span>{:else}<span class="sp" role="button" tabindex="0" title="Spoiler : clique pour voir" onclick={(e) => { e.stopPropagation(); reveal(i) }} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reveal(i) } }}>{p.t}</span>{/if}{:else if p.kind === 'link'}<a href={p.t} onclick={(e) => { e.preventDefault(); openLink(p.t) }} rel="noopener noreferrer">{p.t}</a>{:else if p.kind === 'at'}<span class="at" class:self={p.self}>{p.t}</span>{:else if p.kind === 'emo'}{@const ce = app.emojiById[p.id ?? '']}{#if ce}<img class="cemo" src={app.fileUrl(ce.url)} alt=":{p.t}:" title=":{p.t}:" loading="lazy">{:else}:{p.t}:{/if}{:else}{p.t}{/if}{/each}{:else}{m.content}{/if}{#if m.edited_at}<span class="edt" title="Modifié le {fullFmt.format(new Date(m.edited_at))}">(modifié)</span>{/if}
       {#if invite}
         <span class="inv">
           <span style="flex:1;min-width:0"><b style="display:block;font-size:13px">Invitation à un serveur</b><span style="font:12px 'JetBrains Mono',monospace;color:var(--muted)">{invite}</span></span>
@@ -151,17 +170,18 @@
       <div class="rxs">
         {#each m.reactions as rx (rx.emoji)}
           {@const on = iReacted(rx)}
-          <button type="button" class="rx" class:on aria-pressed={on} title={reactors(rx)} aria-label="{rx.emoji} {rx.user_ids.length} : {reactors(rx)}" onclick={() => ctx.react(m, rx.emoji)}><span class="rxe">{rx.emoji}</span><span>{rx.user_ids.length}</span></button>
+          <button type="button" class="rx" class:on aria-pressed={on} title={reactors(rx)} aria-label="{custom(rx.emoji) ? ':' + custom(rx.emoji)!.name + ':' : rx.emoji} {rx.user_ids.length} : {reactors(rx)}" onclick={() => ctx.react(m, rx.emoji)}><span class="rxe">{#if custom(rx.emoji)}{@const ce = custom(rx.emoji)!}{#if ce.e}<img class="cemo" src={app.fileUrl(ce.e.url)} alt=":{ce.name}:">{:else}:{ce.name}:{/if}{:else}{rx.emoji}{/if}</span><span>{rx.user_ids.length}</span></button>
         {/each}
-        {#if !touch && (hot || hold)}<button type="button" class="rx add" title="Ajouter une réaction" aria-label="Ajouter une réaction" onclick={(e) => ctx.openPicker(m, e)}><Icon name="smile" size={15} /></button>{/if}
+        {#if !touch && (hot || hold) && ctx.canReact}<button type="button" class="rx add" title="Ajouter une réaction" aria-label="Ajouter une réaction" onclick={(e) => ctx.openPicker(m, e)}><Icon name="smile" size={15} /></button>{/if}
       </div>
     {/if}
     {#if !touch && (hot || hold)}
       <div class="mact" role="toolbar" aria-label="Actions du message">
-        <button type="button" class="ab" title="Réagir" aria-label="Réagir" onclick={(e) => ctx.openPicker(m, e)}><Icon name="smile" size={18} /></button>
+        {#if ctx.canReact}<button type="button" class="ab" title="Réagir" aria-label="Réagir" onclick={(e) => ctx.openPicker(m, e)}><Icon name="smile" size={18} /></button>{/if}
         <button type="button" class="ab" title="Répondre" aria-label="Répondre" onclick={() => ctx.startReply(m)}><Icon name="reply" size={18} /></button>
         {#if mine}<button type="button" class="ab" title="Modifier (↑ dans un champ vide)" aria-label="Modifier" onclick={() => ctx.startEdit(m)}><Icon name="edit" size={18} /></button>{/if}
         <button type="button" class="ab" title="Copier le texte" aria-label="Copier le texte" onclick={() => ctx.copy(m)}><Icon name="copy" size={18} /></button>
+        {#if ctx.canPin}<button type="button" class="ab" class:pon={m.pinned} title={m.pinned ? 'Désépingler' : 'Épingler'} aria-label={m.pinned ? 'Désépingler' : 'Épingler'} onclick={() => ctx.pin(m)}><Icon name="pin" size={18} /></button>{/if}
         {#if canDelete}<button type="button" class="ab danger" title="Supprimer" aria-label="Supprimer" onclick={() => ctx.askDelete(m)}><Icon name="trash" size={18} /></button>{/if}
       </div>
     {/if}
@@ -174,6 +194,7 @@
     {/if}
   </div>
 </div>
+{/if}
 {#if newMark}<div class="newdiv" role="separator" aria-label="Nouveaux messages"><span>Nouveaux messages</span></div>{/if}
 {#if day}<div class="dsep" role="separator">{day}</div>{/if}
 
@@ -208,6 +229,13 @@
   .at { font-weight: 700; color: var(--accent) }
   .at.self { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 5px; padding: 0 3px }
   .me .at { color: inherit; text-decoration: underline }
+  .pinm { display: inline-grid; vertical-align: -1px; margin-left: 5px; color: var(--accent) }
+  .ab.pon { color: var(--accent) }
+  .blk { align-items: center }
+  .blkb { border: 0; background: none; color: var(--muted); font: italic 13px Inter, sans-serif; cursor: pointer; padding: 4px 6px; border-radius: 8px }
+  .blkb:hover { background: var(--surface2); color: var(--text) }
+  .rxe :global(.cemo) { width: 18px; height: 18px; vertical-align: middle }
+  .bub.big :global(.cemo) { width: 48px; height: 48px }
   .edt { font-size: 11px; opacity: .7; white-space: nowrap; margin-left: 5px }
   .inv { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px; border-radius: 12px; background: var(--bg); color: var(--text); white-space: normal }
   :global(.t) .bub { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }

@@ -52,6 +52,27 @@ export function layer(node: HTMLElement, opts: LayerOpts) {
   }
 }
 
+/** Garde un menu flottant (position: fixed, top en px) dans l'écran : le remonte s'il dépasse en bas. */
+export function fitY(node: HTMLElement, _key?: unknown) {
+  let raf = 0
+  const fit = () => {
+    cancelAnimationFrame(raf)
+    raf = requestAnimationFrame(() => {
+      const h = node.offsetHeight
+      const top = parseFloat(node.style.top) || node.getBoundingClientRect().top
+      if (top + h > innerHeight - 8) node.style.top = Math.max(8, innerHeight - h - 8) + 'px'
+    })
+  }
+  fit()
+  const ro = new ResizeObserver(fit)
+  ro.observe(node)
+  addEventListener('resize', fit)
+  return {
+    update() { fit() },
+    destroy() { cancelAnimationFrame(raf); ro.disconnect(); removeEventListener('resize', fit) },
+  }
+}
+
 if (browser) {
   addEventListener('pointerdown', (e) => {
     if (!stack.length) return
