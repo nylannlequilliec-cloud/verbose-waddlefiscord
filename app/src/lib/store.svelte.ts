@@ -45,6 +45,8 @@ export const DEFAULT_PREFS = {
   // Apparence
   fontSize: 14, density: 'cozy' as 'cozy' | 'compact', msgGap: 6, bubbles: true, sat: 100, glass: false,
   bgMode: 'plain' as 'plain' | 'gradient' | 'image', accentGrad: false, navGrad: false,
+  // Fond en dégradé : voile sombre par-dessus (0–90 %) et opacité des panneaux (20–95 %).
+  bgDim: 62, panelAlpha: 45,
   // Discussion (lus aussi par ChatPanel / MessageRow)
   group: true, embeds: true, gifAutoplay: true, bigEmoji: true, spoilers: 'click' as 'click' | 'show', sendTyping: true,
   // Notifications

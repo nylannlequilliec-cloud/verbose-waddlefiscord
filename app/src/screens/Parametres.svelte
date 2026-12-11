@@ -45,6 +45,8 @@
     ] },
     { tab: 'apparence', title: 'Fond et dégradés', wide: true, rows: [
       { t: 'seg', k: 'bgMode', l: "Fond de l'app", h: 'Couleur unie, dégradé ou ton image', o: [['plain', 'Uni'], ['gradient', 'Dégradé'], ['image', 'Image']] },
+      { t: 'range', k: 'bgDim', l: 'Douceur du fond', h: 'Assombrit et adoucit le dégradé ou l\'image (comme Discord)', min: 0, max: 90, step: 2, u: '%', when: () => app.prefs.bgMode !== 'plain' },
+      { t: 'range', k: 'panelAlpha', l: 'Opacité des panneaux', h: 'Plus bas = on voit plus le fond à travers', min: 20, max: 95, step: 5, u: '%', when: () => app.prefs.bgMode !== 'plain' },
       { t: 'sw', k: 'accentGrad', l: 'Accent en dégradé', h: 'Boutons et onglets actifs' },
       { t: 'sw', k: 'navGrad', l: 'Barre du haut en dégradé', h: 'La navbar prend le dégradé' },
       { t: 'block', b: 'grad', l: 'Éditeur de dégradé', kw: 'dégradé gradient arrêts angle linéaire radial conique fond accent navbar' },

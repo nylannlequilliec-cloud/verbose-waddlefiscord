@@ -43,15 +43,21 @@
       `;--ease:cubic-bezier(${app.look.bz.join(',')});--spd:${app.prefs.anim ? app.look.spd * (app.prefs.reduceMotion ? 0.6 : 1) : 0.001}` +
       `;--danger:${light ? '#b42318' : '#ff8a8a'};--ok:${light ? '#17713f' : '#5fd08a'};--radius:${app.prefs.radius}px` +
       `;--accent-bg:${app.prefs.accentGrad ? gradCss(app.look.accentG) : 'var(--accent)'};--nav-bg:${app.prefs.navGrad ? gradCss(app.look.navG) : 'var(--surface)'}` +
-      `;--chat-fs:${app.prefs.fontSize}px;--msg-gap:${app.prefs.msgGap}px`,
+      `;--chat-fs:${app.prefs.fontSize}px;--msg-gap:${app.prefs.msgGap}px` +
+      // Copies opaques (les panneaux deviennent transparents sur un fond en dégradé ou une image).
+      `;--surface-o:${theme.surface};--surface2-o:${theme.surface2};--glassy:${app.prefs.panelAlpha / 100}`,
   )
-  const bgLayer = $derived(app.prefs.bgMode === 'gradient' ? gradCss(app.look.bgGrad)
+  /** Fond en dégradé ou image : comme Discord, le fond couvre toute l'app et les panneaux le laissent voir. */
+  const tint = $derived(app.prefs.bgMode === 'gradient' || (app.prefs.bgMode === 'image' && !!app.bgImg))
+  /** Voile de la couleur du fond par-dessus le dégradé : il devient sombre et doux (ou clair en thème clair). */
+  const veil = $derived(`color-mix(in srgb,var(--bg) ${app.prefs.bgDim}%,transparent)`)
+  const bgLayer = $derived(app.prefs.bgMode === 'gradient' ? `linear-gradient(${veil},${veil}),${gradCss(app.look.bgGrad)}`
     : app.prefs.bgMode === 'image' && app.bgImg ? `linear-gradient(color-mix(in srgb,var(--bg) 55%,transparent),color-mix(in srgb,var(--bg) 55%,transparent)),center/cover no-repeat url("${app.bgImg}")` : '')
 </script>
 
 <div class="fz" class:noanim={!app.prefs.anim} class:nofocus={!app.prefs.focusRing} class:big={app.prefs.bigTargets}
   class:dense={app.prefs.density === 'compact'} class:flatmsg={!app.prefs.bubbles} class:glass={app.prefs.glass} class:calm={app.prefs.reduceMotion}
-  class:dys={app.prefs.dyslexia} class:ul={app.prefs.underline} class:agrad={app.prefs.accentGrad}
+  class:dys={app.prefs.dyslexia} class:ul={app.prefs.underline} class:agrad={app.prefs.accentGrad} class:tint class:navg={app.prefs.navGrad}
   style="{rootVars};isolation:isolate;height:var(--vh,100dvh);display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;overflow:hidden;position:relative;transition:background .4s,color .4s;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)">
   {#if bgLayer}<div class="appbg" aria-hidden="true" style="background:{bgLayer}"></div>{/if}
   {#if !app.me && desktopApp}
@@ -103,6 +109,15 @@
   :global(.flatmsg .msgs .me){flex-direction:row!important}
   :global(.flatmsg .msgs .me .mcol){align-items:flex-start!important}
   :global(.flatmsg .msgs .me>span:first-child){display:block!important}
+  /* Fond en dégradé / image (façon Discord) : le fond couvre tout, les panneaux sont des voiles sombres
+     transparents par-dessus. Tout est teinté pareil, sans cadre de couleur vive autour des panneaux.
+     Les menus et fenêtres flottantes restent presque opaques (lisibles par-dessus le contenu). */
+  :global(.tint:not(.navg) header){background:color-mix(in srgb,var(--bg) calc(var(--glassy)*100%),transparent)!important;border-bottom-color:color-mix(in srgb,var(--text) 7%,transparent)!important}
+  :global(.tint .main){--surface:color-mix(in srgb,var(--surface-o) calc(var(--glassy)*100%),transparent);--surface2:color-mix(in srgb,var(--surface2-o) calc(var(--glassy)*100% + 12%),transparent);--border:color-mix(in srgb,var(--text) 8%,transparent)}
+  :global(.tint .main .field),:global(.tint .main #fz-msg){background:color-mix(in srgb,var(--bg) calc(var(--glassy)*100%),transparent)!important}
+  :global(.tint .main :is([role=menu],[role=dialog],[role=listbox],.dmenu,.vmenu,.qpick,.gp,.ep,.pop)),
+  :global(.tint .main .card[style*="position:absolute"]){--surface:color-mix(in srgb,var(--surface-o) 94%,transparent);--surface2:var(--surface2-o);background:var(--surface);backdrop-filter:blur(18px)}
+  :global(.tint .card:hover){box-shadow:none}
   /* Effet verre (surtout joli avec un fond en dégradé ou une image). */
   :global(.glass header){background:color-mix(in srgb,var(--surface) 68%,transparent)!important;backdrop-filter:blur(16px) saturate(1.3)}
   :global(.glass .card){background:color-mix(in srgb,var(--surface) 76%,transparent);backdrop-filter:blur(12px)}
