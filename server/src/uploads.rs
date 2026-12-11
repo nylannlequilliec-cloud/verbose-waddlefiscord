@@ -328,6 +328,8 @@ pub async fn sweep(state: &AppState) -> AppResult<()> {
            AND (up.used OR up.created_at < now() - interval '1 day')
            AND up.created_at < now() - interval '10 minutes'
            AND NOT EXISTS (SELECT 1 FROM users WHERE avatar_id = up.id OR banner->>'upload_id' = up.id::text)
+           AND NOT EXISTS (SELECT 1 FROM guilds WHERE icon_id = up.id OR banner_id = up.id)
+           AND NOT EXISTS (SELECT 1 FROM guild_emojis WHERE file_id = up.id)
          RETURNING up.id",
     )
     .fetch_all(&state.db)

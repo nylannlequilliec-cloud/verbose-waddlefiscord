@@ -32,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/friends", get(list_friends).post(request_friend))
         .route("/api/friends/{id}/accept", post(accept_friend))
         .route("/api/friends/{id}", delete(remove_friend))
+        .route("/api/blocks/{id}", axum::routing::put(block_user).delete(unblock_user))
         .route("/api/conversations", get(list_conversations).post(create_conversation))
         .route("/api/conversations/{id}", axum::routing::patch(rename_conversation))
         .route("/api/conversations/{id}/members", post(add_members))
@@ -39,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/conversations/{id}/read", post(mark_read))
         .route("/api/conversations/{id}/messages", get(list_messages).post(send_message))
         .merge(crate::guilds::router())
+        .merge(crate::roles::router())
         .merge(crate::messages::router())
         .merge(crate::voice::router())
         .merge(crate::uploads::router())
@@ -323,7 +325,13 @@ async fn friends_of(state: &AppState, uid: Uuid) -> AppResult<Friends> {
     .bind(uid)
     .fetch_all(&state.db)
     .await?;
-    let mut out = Friends { friends: vec![], incoming: vec![], outgoing: vec![] };
+    let blocked = sqlx::query_as::<_, User>(&format!(
+        "SELECT {USER_COLS} FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.blocker_id = $1 ORDER BY u.display_name"
+    ))
+    .bind(uid)
+    .fetch_all(&state.db)
+    .await?;
+    let mut out = Friends { friends: vec![], incoming: vec![], outgoing: vec![], blocked };
     for Row { user: u, accepted, requested_by: by } in rows {
         if accepted {
             out.friends.push(u)
@@ -390,7 +398,9 @@ async fn search_users(
         users
             .into_iter()
             .map(|u| {
-                let relation = if has(&rel.friends, u.id) {
+                let relation = if has(&rel.blocked, u.id) {
+                    "blocked"
+                } else if has(&rel.friends, u.id) {
                     "friend"
                 } else if has(&rel.incoming, u.id) {
                     "incoming"
@@ -421,6 +431,9 @@ async fn request_friend(
         .ok_or_else(|| AppError::BadRequest(format!("personne ne s'appelle @{username}")))?;
     if target == uid {
         return Err(AppError::BadRequest("tu ne peux pas t'ajouter toi-même".into()));
+    }
+    if blocked_between(&state, uid, target).await? {
+        return Err(AppError::BadRequest("impossible d'envoyer une demande à cette personne".into()));
     }
     let (lo, hi) = pair(uid, target);
     let existing: Option<(bool, Uuid)> =
@@ -501,6 +514,66 @@ async fn remove_friend(
 }
 
 // ---------------------------------------------------------------- discussions
+
+/// L'un des deux a bloqué l'autre.
+pub async fn blocked_between(state: &AppState, a: Uuid, b: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1))",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_one(&state.db)
+    .await?)
+}
+
+/// Discussion privée (à deux, hors groupe) entre deux personnes dont l'une a bloqué l'autre.
+pub async fn dm_blocked(state: &AppState, conv: Uuid) -> AppResult<bool> {
+    let row: Option<(bool, Option<Uuid>)> = sqlx::query_as("SELECT is_group, guild_id FROM conversations WHERE id = $1")
+        .bind(conv)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some((false, None)) = row else { return Ok(false) };
+    let ids = member_ids(state, conv).await?;
+    if ids.len() != 2 {
+        return Ok(false);
+    }
+    blocked_between(state, ids[0], ids[1]).await
+}
+
+/// Bloquer : plus d'amitié (ni de demande), plus de messages privés ni d'appels entre nous.
+async fn block_user(
+    State(state): State<AppState>,
+    AuthUser(uid): AuthUser,
+    Path(other): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    if other == uid {
+        return Err(AppError::BadRequest("tu ne peux pas te bloquer toi-même".into()));
+    }
+    get_user(&state, other).await?;
+    let (lo, hi) = pair(uid, other);
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM friendships WHERE user_low = $1 AND user_high = $2").bind(lo).bind(hi).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        .bind(uid)
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let e = ev(&ServerEvent::FriendsChanged);
+    state.send_to_user(uid, &e);
+    state.send_to_user(other, &e);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn unblock_user(
+    State(state): State<AppState>,
+    AuthUser(uid): AuthUser,
+    Path(other): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    sqlx::query("DELETE FROM blocks WHERE blocker_id = $1 AND blocked_id = $2").bind(uid).bind(other).execute(&state.db).await?;
+    state.send_to_user(uid, &ev(&ServerEvent::FriendsChanged));
+    Ok(Json(json!({ "ok": true })))
+}
 
 pub async fn is_member(state: &AppState, conv: Uuid, user: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar::<_, bool>(
@@ -869,6 +942,34 @@ async fn send_message(
     };
     if !is_member(&state, conv, uid).await? {
         return Err(AppError::Forbidden);
+    }
+    if dm_blocked(&state, conv).await? {
+        return Err(AppError::ForbiddenMsg("message non envoyé : l'un de vous a bloqué l'autre".into()));
+    }
+    // Salon de serveur : droit d'écrire, de joindre des fichiers, mode lent, exclusion temporaire.
+    if let Some(ch) = crate::perms::channel_of_conv(&state.db, conv).await? {
+        let (me, p) = crate::perms::in_channel(&state.db, &ch, uid).await?;
+        if me.timed_out() {
+            return Err(AppError::ForbiddenMsg("tu es exclu temporairement de ce serveur".into()));
+        }
+        crate::perms::need(p, crate::perms::SEND, "ce salon est en lecture seule pour toi")?;
+        if !attachments.is_empty() {
+            crate::perms::need(p, crate::perms::ATTACH, "tu n'as pas le droit d'envoyer des fichiers ici")?;
+        }
+        if ch.slowmode_secs > 0 && p & (crate::perms::MANAGE_MESSAGES | crate::perms::MANAGE_CHANNELS) == 0 {
+            let last: Option<chrono::DateTime<chrono::Utc>> =
+                sqlx::query_scalar("SELECT max(created_at) FROM messages WHERE conversation_id = $1 AND author_id = $2")
+                    .bind(conv)
+                    .bind(uid)
+                    .fetch_one(&state.db)
+                    .await?;
+            if let Some(t) = last {
+                let wait = ch.slowmode_secs as i64 - (chrono::Utc::now() - t).num_seconds();
+                if wait > 0 {
+                    return Err(AppError::BadRequest(format!("mode lent : encore {wait} s avant ton prochain message")));
+                }
+            }
+        }
     }
     // On ne répond qu'à un message de la même discussion.
     if let Some(r) = req.reply_to_id {

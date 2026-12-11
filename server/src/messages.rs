@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    routing::{patch, put},
+    routing::{get, patch, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -14,20 +14,23 @@ use uuid::Uuid;
 use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
-    guilds::{can, guild_role, Action},
+    perms,
     models::{Message, ReactionGroup, ReplyRef, ServerEvent},
     routes::{clean, ev, is_blank, is_member, member_ids},
     state::AppState,
 };
 
 /// Colonnes d'un message (à passer à `hydrate` ensuite).
-pub const MSG_COLS: &str = "id, conversation_id, author_id, content, created_at, edited_at, reply_to_id";
+pub const MSG_COLS: &str = "id, conversation_id, author_id, content, created_at, edited_at, reply_to_id, (pinned_at IS NOT NULL) AS pinned";
+const MAX_PINS: i64 = 50;
 const MAX_EMOJIS_PER_MESSAGE: i64 = 20;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/messages/{id}", patch(edit_message).delete(delete_message))
         .route("/api/messages/{id}/reactions/{emoji}", put(add_reaction).delete(remove_reaction))
+        .route("/api/messages/{id}/pin", put(pin).delete(unpin))
+        .route("/api/conversations/{id}/pins", get(list_pins))
 }
 
 /// Remplit `reply_to`, `reactions` et `attachments` : 3 requêtes au total, quel que soit le nombre de messages.
@@ -166,9 +169,9 @@ async fn delete_message(
 ) -> AppResult<StatusCode> {
     let (conv, author, guild) = message_ctx(&state, id, uid).await?;
     if author != uid {
-        // Dans un salon, les admins et le propriétaire du serveur modèrent.
+        // Dans un salon, ceux qui ont « Gérer les messages » modèrent.
         let allowed = match guild {
-            Some(g) => can(guild_role(&state.db, g, uid).await?, Action::ManageMessages),
+            Some(_) => chan_perms(&state, conv, uid).await? & perms::MANAGE_MESSAGES != 0,
             None => false,
         };
         if !allowed {
@@ -196,11 +199,28 @@ async fn has_attachments(state: &AppState, id: Uuid) -> AppResult<bool> {
         .await?)
 }
 
-/// Un emoji : 1 à 32 octets, sans lettres, espaces ni caractères de contrôle, et pas du simple ASCII.
+/// Un emoji : 1 à 32 octets, sans lettres, espaces ni caractères de contrôle, et pas du simple ASCII ;
+/// ou un emoji de serveur `<:nom:id>`.
 fn valid_emoji(e: &str) -> bool {
+    if let Some(inner) = e.strip_prefix("<:").and_then(|x| x.strip_suffix('>')) {
+        return match inner.split_once(':') {
+            Some((name, id)) => {
+                (2..=32).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && Uuid::parse_str(id).is_ok()
+            }
+            None => false,
+        };
+    }
     (1..=32).contains(&e.len())
         && !e.is_ascii()
         && !e.chars().any(|c| c.is_alphabetic() || c.is_whitespace() || c.is_control())
+}
+
+/// Mes droits dans la discussion : tout (discussion privée / groupe) ou ceux du salon.
+async fn chan_perms(state: &AppState, conv: Uuid, uid: Uuid) -> AppResult<i64> {
+    match perms::channel_of_conv(&state.db, conv).await? {
+        Some(ch) => Ok(perms::in_channel(&state.db, &ch, uid).await?.1),
+        None => Ok(perms::ALL & !perms::ADMIN),
+    }
 }
 
 async fn react(state: &AppState, uid: Uuid, id: Uuid, emoji: &str, add: bool) -> AppResult<Json<Message>> {
@@ -210,7 +230,21 @@ async fn react(state: &AppState, uid: Uuid, id: Uuid, emoji: &str, add: bool) ->
     if !valid_emoji(emoji) {
         return Err(AppError::BadRequest("réaction invalide : un emoji seulement".into()));
     }
-    message_ctx(state, id, uid).await?;
+    let (conv, _, guild) = message_ctx(state, id, uid).await?;
+    if add && guild.is_some() {
+        let p = chan_perms(state, conv, uid).await?;
+        // Comme Discord : sans « Ajouter des réactions », on peut seulement rejoindre une réaction existante.
+        if p & perms::REACT == 0 {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reactions WHERE message_id = $1 AND emoji = $2)")
+                .bind(id)
+                .bind(emoji)
+                .fetch_one(&state.db)
+                .await?;
+            if !exists || p & perms::VIEW == 0 || p == perms::VIEW {
+                return Err(AppError::ForbiddenMsg("tu n'as pas le droit de réagir ici".into()));
+            }
+        }
+    }
     let changed = if add {
         let (present, distinct): (bool, i64) = sqlx::query_as(
             "SELECT bool_or(emoji = $2) IS TRUE, count(DISTINCT emoji) FROM reactions WHERE message_id = $1",
@@ -259,4 +293,82 @@ async fn remove_reaction(
     Path((id, emoji)): Path<(Uuid, String)>,
 ) -> AppResult<Json<Message>> {
     react(&state, uid, id, &emoji, false).await
+}
+
+// ---------------------------------------------------------------- épingles
+
+async fn set_pin(state: &AppState, uid: Uuid, id: Uuid, on: bool) -> AppResult<Json<Message>> {
+    let (conv, _, guild) = message_ctx(state, id, uid).await?;
+    if let Some(g) = guild {
+        if chan_perms(state, conv, uid).await? & perms::MANAGE_MESSAGES == 0 {
+            return Err(AppError::ForbiddenMsg("il faut « Gérer les messages » pour épingler".into()));
+        }
+        let _ = g;
+    }
+    if on {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM messages WHERE conversation_id = $1 AND pinned_at IS NOT NULL")
+            .bind(conv)
+            .fetch_one(&state.db)
+            .await?;
+        if n >= MAX_PINS {
+            return Err(AppError::BadRequest(format!("{MAX_PINS} messages épinglés maximum")));
+        }
+    }
+    let changed = sqlx::query(if on {
+        "UPDATE messages SET pinned_at = now(), pinned_by = $2 WHERE id = $1 AND pinned_at IS NULL"
+    } else {
+        "UPDATE messages SET pinned_at = NULL, pinned_by = NULL WHERE id = $1 AND pinned_at IS NOT NULL AND $2::uuid IS NOT NULL"
+    })
+    .bind(id)
+    .bind(uid)
+    .execute(&state.db)
+    .await?
+    .rows_affected()
+        > 0;
+    let msg = load_message(state, id).await?;
+    if changed {
+        broadcast_updated(state, &msg).await?;
+        if let Some(g) = guild {
+            let excerpt: String = msg.content.chars().take(60).collect();
+            crate::guilds::audit(state, g, uid, if on { "message_pin" } else { "message_unpin" }, Some(id), &excerpt, serde_json::json!({ "conversation_id": conv })).await;
+        }
+    }
+    Ok(Json(msg))
+}
+
+async fn pin(State(state): State<AppState>, AuthUser(uid): AuthUser, Path(id): Path<Uuid>) -> AppResult<Json<Message>> {
+    set_pin(&state, uid, id, true).await
+}
+
+async fn unpin(State(state): State<AppState>, AuthUser(uid): AuthUser, Path(id): Path<Uuid>) -> AppResult<Json<Message>> {
+    set_pin(&state, uid, id, false).await
+}
+
+/// Messages épinglés d'une discussion, du plus récemment épinglé au plus ancien.
+async fn list_pins(State(state): State<AppState>, AuthUser(uid): AuthUser, Path(conv): Path<Uuid>) -> AppResult<Json<Vec<Message>>> {
+    if !is_member(&state, conv, uid).await? {
+        return Err(AppError::Forbidden);
+    }
+    let mut msgs = sqlx::query_as::<_, Message>(&format!(
+        "SELECT {MSG_COLS} FROM messages WHERE conversation_id = $1 AND pinned_at IS NOT NULL ORDER BY pinned_at DESC LIMIT {MAX_PINS}"
+    ))
+    .bind(conv)
+    .fetch_all(&state.db)
+    .await?;
+    hydrate(&state, &mut msgs).await?;
+    Ok(Json(msgs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emojis() {
+        assert!(valid_emoji("👍"));
+        assert!(valid_emoji("<:pog_chat:2f1c4b8e-0000-4000-8000-000000000001>"));
+        assert!(!valid_emoji("<:é:2f1c4b8e-0000-4000-8000-000000000001>"));
+        assert!(!valid_emoji("<:pog:pas-un-id>"));
+        assert!(!valid_emoji("abc"));
+    }
 }

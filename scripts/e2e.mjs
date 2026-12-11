@@ -129,9 +129,10 @@ const badName = await call('POST', '/api/guilds', { name: '   ' }, a.token)
 assert(badName.status === 400, 'serveur : nom vide refusé')
 const g = (await call('POST', '/api/guilds', { name: '  Les potes  ' }, a.token)).body
 assert(g?.name === 'Les potes' && g.my_role === 'owner' && g.member_count === 1 && g.owner_id === a.user.id, 'serveur créé (Léa propriétaire)')
-assert(g.channels.length === 2 && g.channels[0].kind === 'text' && g.channels[0].name === 'général' && g.channels[0].position === 0
-  && g.channels[0].conversation_id && g.channels[1].kind === 'voice' && g.channels[1].conversation_id === null, 'salons #général et vocal créés')
-const general = g.channels[0]
+const general = g.channels.find((c) => c.kind === 'text'), vocal0 = g.channels.find((c) => c.kind === 'voice')
+const cats = g.channels.filter((c) => c.kind === 'category')
+assert(g.channels.length === 4 && cats.length === 2 && general?.name === 'général' && general.conversation_id && general.parent_id === cats.find((c) => c.name === 'Salons textuels')?.id
+  && vocal0?.conversation_id === null && vocal0.parent_id === cats.find((c) => c.name === 'Salons vocaux')?.id, 'salons #général et vocal créés, rangés dans 2 catégories')
 
 const inv = (await call('POST', `/api/guilds/${g.id}/invites`, {}, a.token)).body
 assert(/^[A-HJ-NP-Z2-9]{8}$/.test(inv?.code ?? ''), `invitation créée (${inv?.code})`)
@@ -160,10 +161,10 @@ const chMsg = (await call('POST', `/api/conversations/${general.conversation_id}
 await sleep(300)
 assert(events.some((e) => e.type === 'message_created' && e.message.id === chMsg.id), 'message de #général reçu en temps réel')
 const gB = (await call('GET', '/api/guilds', null, b.token)).body
-assert(gB.length === 1 && gB[0].channels[0].unread === 1, 'salon : 1 non lu')
+assert(gB.length === 1 && gB[0].channels.find((c) => c.id === general.id).unread === 1, 'salon : 1 non lu')
 await call('POST', `/api/conversations/${general.conversation_id}/read`, null, b.token)
 const gB2 = (await call('GET', '/api/guilds', null, b.token)).body
-assert(gB2[0].channels[0].unread === 0, 'salon marqué comme lu')
+assert(gB2[0].channels.find((c) => c.id === general.id).unread === 0, 'salon marqué comme lu')
 const convsB = (await call('GET', '/api/conversations', null, b.token)).body
 assert(!convsB.some((c) => c.id === general.conversation_id), 'le salon n\'apparaît pas dans les discussions')
 const renConv = await call('PATCH', `/api/conversations/${general.conversation_id}`, { name: 'x' }, b.token)
@@ -175,7 +176,7 @@ assert(chDenied.status === 403, 'un membre simple ne peut pas créer de salon')
 assert((await call('GET', `/api/guilds/${g.id}/invites`, null, b.token)).status === 403, 'un membre simple ne voit pas les invitations')
 assert((await call('PATCH', `/api/guilds/${g.id}/members/${b.user.id}`, { role: 'admin' }, a.token)).status === 204, 'Hugo promu admin')
 const ch = (await call('POST', `/api/guilds/${g.id}/channels`, { name: '  Mon Salon ', kind: 'text' }, b.token)).body
-assert(ch?.name === 'mon-salon' && ch.position === 2 && ch.conversation_id, 'un admin crée un salon (nom normalisé)')
+assert(ch?.name === 'mon-salon' && ch.parent_id === null && ch.conversation_id, 'un admin crée un salon (nom normalisé)')
 const topic = (await call('PATCH', `/api/channels/${ch.id}`, { topic: 'Le sujet' }, b.token)).body
 assert(topic?.topic === 'Le sujet', 'sujet du salon modifié')
 assert((await call('PATCH', `/api/guilds/${g.id}`, { name: 'Les copains' }, b.token)).body?.name === 'Les copains', 'un admin renomme le serveur')
@@ -183,7 +184,7 @@ assert((await call('DELETE', `/api/guilds/${g.id}`, null, b.token)).status === 4
 
 // L'intrus rejoint, voit Léa (membre commun) puis se fait expulser et bannir
 const cj = (await call('POST', `/api/invites/${inv.code}`, null, c.token)).body
-assert(cj?.channels?.length === 3, 'un 3e compte rejoint (3 salons)')
+assert(cj?.channels?.length === 5, 'un 3e compte rejoint (3 salons + 2 catégories)')
 const cUsers = (await call('GET', '/api/users', null, c.token)).body
 assert(cUsers.some((u) => u.id === a.user.id), 'les membres des serveurs communs sont visibles (/api/users)')
 assert((await call('DELETE', `/api/guilds/${g.id}/members/${a.user.id}`, null, b.token)).status === 403, 'personne ne peut expulser le propriétaire')
@@ -299,7 +300,7 @@ const g2 = (await call('POST', '/api/guilds', { name: 'Modération' }, a.token))
 const inv2 = (await call('POST', `/api/guilds/${g2.id}/invites`, {}, a.token)).body
 await call('POST', `/api/invites/${inv2.code}`, null, b.token)
 await call('POST', `/api/invites/${inv2.code}`, null, c.token)
-const gconv = g2.channels[0].conversation_id
+const gconv = g2.channels.find((c) => c.kind === 'text').conversation_id
 const mB = (await post(gconv, 'message de Hugo', b.token)).body
 const mB2 = (await post(gconv, 'autre message de Hugo', b.token)).body
 const mA = (await post(gconv, 'message de Léa', a.token)).body

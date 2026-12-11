@@ -121,6 +121,9 @@ pub struct Message {
     /// Pièces jointes, dans l'ordre d'envoi (remplies par `messages::hydrate`).
     #[sqlx(skip)]
     pub attachments: Vec<Attachment>,
+    /// Épinglé dans la discussion.
+    #[sqlx(default)]
+    pub pinned: bool,
 }
 
 /// Fichier envoyé. `url` est relative au serveur : /files/{id}/{nom}.
@@ -206,13 +209,15 @@ pub struct Friends {
     pub friends: Vec<User>,
     pub incoming: Vec<User>,
     pub outgoing: Vec<User>,
+    /// Personnes que j'ai bloquées.
+    pub blocked: Vec<User>,
 }
 
 #[derive(Serialize)]
 pub struct SearchHit {
     #[serde(flatten)]
     pub user: User,
-    /// none | friend | incoming | outgoing
+    /// none | friend | incoming | outgoing | blocked
     pub relation: &'static str,
 }
 

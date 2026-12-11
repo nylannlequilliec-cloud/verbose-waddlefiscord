@@ -60,6 +60,8 @@ pub enum End {
     Left,
     /// A rejoint un autre appel (peut-être depuis un autre appareil).
     Replaced,
+    /// Sorti par un modérateur (déconnecté, ou exclu temporairement).
+    Moderated,
 }
 
 impl End {
@@ -69,6 +71,7 @@ impl End {
             End::Kicked => "kicked",
             End::Left => "left",
             End::Replaced => "replaced",
+            End::Moderated => "moderated",
         }
     }
 }
@@ -110,8 +113,15 @@ pub struct VoiceStateOut {
     pub user_ids: Vec<Uuid>,
 }
 
+/// Ce que je peux faire dans un appel : parler, partager mon écran / ma caméra.
+#[derive(Clone, Copy)]
+pub struct Rights {
+    pub speak: bool,
+    pub stream: bool,
+}
+
 /// Résout ce qu'est `id` pour cet utilisateur et vérifie qu'il a le droit d'y entrer.
-async fn resolve(state: &AppState, id: Uuid, user: Uuid) -> AppResult<VoiceRoom> {
+async fn resolve(state: &AppState, id: Uuid, user: Uuid) -> AppResult<(VoiceRoom, Rights)> {
     // Discussion privée ou groupe (pas un salon texte de serveur).
     let conv: Option<(Option<Uuid>,)> = sqlx::query_as("SELECT guild_id FROM conversations WHERE id = $1")
         .bind(id)
@@ -124,19 +134,66 @@ async fn resolve(state: &AppState, id: Uuid, user: Uuid) -> AppResult<VoiceRoom>
         if !crate::routes::is_member(state, id, user).await? {
             return Err(AppError::NotFound);
         }
-        return Ok(VoiceRoom { id, guild: None });
+        if crate::routes::dm_blocked(state, id).await? {
+            return Err(AppError::ForbiddenMsg("appel impossible avec cette personne".into()));
+        }
+        return Ok((VoiceRoom { id, guild: None }, Rights { speak: true, stream: true }));
     }
-    // Salon vocal de serveur.
-    let ch: Option<(Uuid, String)> = sqlx::query_as("SELECT guild_id, kind FROM channels WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
-    let Some((guild, kind)) = ch else { return Err(AppError::NotFound) };
-    if kind != "voice" {
+    // Salon vocal de serveur : il faut le voir et pouvoir s'y connecter, et qu'il reste de la place.
+    let ch = crate::perms::channel_row(&state.db, id).await?;
+    if ch.kind != "voice" {
         return Err(AppError::BadRequest("ce salon n'est pas un salon vocal".into()));
     }
-    crate::guilds::guild_role(&state.db, guild, user).await?; // 404 si pas membre
-    Ok(VoiceRoom { id, guild: Some(guild) })
+    let (me, p) = crate::perms::in_channel(&state.db, &ch, user).await?;
+    if p & crate::perms::VIEW == 0 {
+        return Err(AppError::NotFound);
+    }
+    if me.timed_out() {
+        return Err(AppError::ForbiddenMsg("tu es exclu temporairement de ce serveur".into()));
+    }
+    crate::perms::need(p, crate::perms::CONNECT, "tu n'as pas le droit de rejoindre ce salon vocal")?;
+    if ch.user_limit > 0 && p & crate::perms::MOVE_MEMBERS == 0 {
+        let inside = participants(state, id);
+        if !inside.contains(&user) && inside.len() as i32 >= ch.user_limit {
+            return Err(AppError::ForbiddenMsg(format!("salon plein ({} places)", ch.user_limit)));
+        }
+    }
+    let rights = Rights { speak: p & crate::perms::SPEAK != 0 && !me.voice_muted, stream: p & crate::perms::STREAM != 0 };
+    Ok((VoiceRoom { id, guild: Some(ch.guild_id) }, rights))
+}
+
+/// Sources que LiveKit laisse publier selon mes droits.
+fn sources(r: Rights) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if r.speak {
+        v.push("microphone");
+    }
+    if r.stream {
+        v.extend(["camera", "screen_share", "screen_share_audio"]);
+    }
+    v
+}
+
+/// Micro coupé / rendu par un modérateur pendant l'appel (UpdateParticipant chez LiveKit).
+pub async fn set_server_mute(state: &AppState, guild: Uuid, user: Uuid, mute: bool) {
+    let room = state.voice.get(&user).filter(|e| e.room.guild == Some(guild)).map(|e| e.room.id);
+    let Some(room) = room else { return };
+    let rights = match resolve(state, room, user).await {
+        Ok((_, r)) => r,
+        Err(_) => Rights { speak: false, stream: false },
+    };
+    let rights = Rights { speak: rights.speak && !mute, ..rights };
+    let src: Vec<String> = sources(rights).iter().map(|s| s.to_uppercase()).collect();
+    room_service(
+        state,
+        "UpdateParticipant",
+        room,
+        serde_json::json!({
+            "room": room.to_string(),
+            "identity": user.to_string(),
+            "permission": { "canSubscribe": true, "canPublish": !src.is_empty(), "canPublishData": true, "canPublishSources": src }
+        }),
+    );
 }
 
 /// Qui doit être prévenu des changements d'un appel.
@@ -254,7 +311,7 @@ fn sign_jwt(secret: &str, claims: &serde_json::Value) -> String {
 }
 
 /// Ticket LiveKit (JWT HS256) : autorise à entrer dans une seule salle.
-fn livekit_token(key: &str, secret: &str, room: &str, identity: &str, name: &str) -> String {
+fn livekit_token(key: &str, secret: &str, room: &str, identity: &str, name: &str, rights: Rights) -> String {
     let now = chrono::Utc::now().timestamp();
     sign_jwt(
         secret,
@@ -267,7 +324,8 @@ fn livekit_token(key: &str, secret: &str, room: &str, identity: &str, name: &str
             "video": {
                 "room": room,
                 "roomJoin": true,
-                "canPublish": true,
+                "canPublish": !sources(rights).is_empty(),
+                "canPublishSources": sources(rights),
                 "canSubscribe": true,
                 "canPublishData": true
             }
@@ -359,7 +417,7 @@ async fn join(State(state): State<AppState>, AuthUser(me): AuthUser, Json(req): 
     if !state.limiter.check(&format!("voice:{me}"), 30, std::time::Duration::from_secs(60)) {
         return Err(AppError::TooMany);
     }
-    let room = resolve(&state, req.room_id, me).await?;
+    let (room, rights) = resolve(&state, req.room_id, me).await?;
     let user = crate::routes::get_user(&state, me).await?;
 
     // Quitte l'appel précédent s'il est différent (y compris sur un autre appareil).
@@ -384,7 +442,7 @@ async fn join(State(state): State<AppState>, AuthUser(me): AuthUser, Json(req): 
         }
     }
 
-    let token = livekit_token(&lk.key, &lk.secret, &room.id.to_string(), &me.to_string(), &user.display_name);
+    let token = livekit_token(&lk.key, &lk.secret, &room.id.to_string(), &me.to_string(), &user.display_name, rights);
     Ok(Json(JoinRes { url: lk.url.clone(), token, room_id: room.id, kind: kind(&room) }))
 }
 
@@ -559,7 +617,7 @@ async fn lk_joined(state: &AppState, room_id: Uuid, user: Uuid, sid: String) {
     }
     match resolve(state, room_id, user).await {
         // Présent dans LiveKit mais inconnu ici (redémarrage du serveur, reconnexion) : on l'ajoute.
-        Ok(room) => {
+        Ok((room, _)) => {
             state
                 .voice
                 .entry(user)
@@ -612,7 +670,7 @@ mod tests {
 
     #[test]
     fn token_has_three_parts() {
-        let t = livekit_token("k", "s", "room", "id", "Nom");
+        let t = livekit_token("k", "s", "room", "id", "Nom", Rights { speak: true, stream: false });
         assert_eq!(t.split('.').count(), 3);
     }
 
