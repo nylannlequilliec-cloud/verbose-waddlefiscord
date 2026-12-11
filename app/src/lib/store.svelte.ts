@@ -71,6 +71,10 @@ export const DEFAULT_LOOK = {
 }
 
 export interface Folder { id: string; name: string; color: string; open: boolean; m: string[] }
+/** Copie locale de la dernière session (affichage instantané au lancement). */
+const SNAP = 'fiscord.snap'
+const SNAP_V = 1
+interface Snap { v: number; server: string; me: User; users: User[]; convs: Conversation[]; friends: Friends; guilds: Guild[]; msgs: Record<string, Message[]> }
 /** Volume d'une personne pour moi seul : v (1 = 100 %), m = coupée pour moi. */
 export interface UserVol { v: number; m: boolean }
 
@@ -109,6 +113,9 @@ class Store {
   me = $state<User | null>(null)
   online = $state<Record<string, boolean>>({})
   link = $state<'on' | 'off'>('off')
+  /** Coupure qui dure (plus de 2 s) : c'est seulement là qu'on affiche « Reconnexion… », sans clignoter. */
+  cut = $state(false)
+  private cutT: ReturnType<typeof setTimeout> | undefined
   notice = $state('')
   /** Petit message éphémère en bas de l'écran. */
   toastMsg = $state('')
@@ -131,7 +138,7 @@ class Store {
 
   // --- interface
   screen = $state<Screen>('dis')
-  conv = $state<string | null>(null)
+  conv = $state<string | null>(localStorage.getItem('fiscord.conv') || null)
   alt = $state(false)
   search = $state(false)
   prof = $state(false)
@@ -203,6 +210,13 @@ class Store {
   private readMark: Record<string, string> = {}
   /** Discussions en cache, de la plus ancienne à la plus récemment ouverte. */
   private recent: string[] = []
+  /** Discussions affichées depuis le cache local : rafraîchies en arrière-plan à leur ouverture. */
+  private stale = new Set<string>()
+  /** Un chargement complet a réussi depuis le lancement. */
+  private synced = false
+  private reloadQ: Promise<boolean> | null = null
+  private reloadAgain = false
+  private snapT: ReturnType<typeof setInterval> | undefined
 
   constructor() {
     this.screen = this.prefs.startScreen as Screen
@@ -227,7 +241,12 @@ class Store {
     $effect.root(() => {
       $effect(() => save('prefs', this.prefs))
       $effect(() => { if (this.me) save('look.' + this.me.id, this.look) })
-      $effect(() => { localStorage.setItem('fiscord.guild', this.guild ?? ''); localStorage.setItem('fiscord.chan', this.chan ?? '') })
+      $effect(() => { localStorage.setItem('fiscord.guild', this.guild ?? ''); localStorage.setItem('fiscord.chan', this.chan ?? ''); localStorage.setItem('fiscord.conv', this.conv ?? '') })
+      // Couleurs du thème pour le squelette de démarrage (lu avant le code de l'app, voir public/boot.js).
+      $effect(() => {
+        const t = this.look.theme as Record<string, string>
+        try { localStorage.setItem('fiscord.boot', JSON.stringify({ bg: t.bg, surface: t.surface, border: t.border, text: t.text, radius: this.prefs.radius + 'px' })) } catch { /* plein */ }
+      })
       $effect(() => { if (this.me) save('folders.' + this.me.id, this.folders) })
       $effect(() => { if (this.me) save('favs.' + this.me.id, this.favs) })
       $effect(() => { localStorage.setItem('fiscord.status', this.status) })
@@ -250,13 +269,17 @@ class Store {
       $effect(() => { const on = this.prefs.closeTray; setCloseToTray(on).then((ok) => (this.trayOk = ok)) })
     })
     if (typeof window !== 'undefined') {
+      let hiddenAt = 0
       document.addEventListener('visibilitychange', () => {
         this.visible = !document.hidden
-        if (this.visible) { this.gw?.poke(); const a = this.activeConv; if (a && this.attending) this.markRead(a) }
+        // En arrière-plan : on garde une copie pour réafficher tout de suite au prochain lancement.
+        if (!this.visible) { hiddenAt = Date.now(); this.saveSnap() }
+        if (this.visible) { this.gw?.poke(Date.now() - hiddenAt); const a = this.activeConv; if (a && this.attending) this.markRead(a) }
         // Retour des réglages du micro : on réessaie tout seul.
         if (this.visible && this.micRetryOnReturn) { this.micRetryOnReturn = false; devices.refresh(); if (this.inCall && !this.mic) this.retryMic() }
       })
-      window.addEventListener('online', () => this.gw?.poke())
+      window.addEventListener('online', () => this.gw?.poke(Infinity))
+      window.addEventListener('pagehide', () => this.saveSnap())
       window.addEventListener('focus', () => this.setFocus(true))
       window.addEventListener('blur', () => this.setFocus(false))
       onWindowFocus((f) => this.setFocus(f))
@@ -354,28 +377,80 @@ class Store {
     askPermission()
   }
 
-  /** Reprend une session enregistrée. Lance une erreur si le serveur est injoignable. */
+  /**
+   * Affichage instantané au lancement (comme Discord) : on remet la dernière session enregistrée sur
+   * l'appareil (discussions, amis, serveurs, derniers messages), puis tout se rafraîchit en arrière-plan.
+   * Renvoie false s'il n'y a rien d'utilisable (1er lancement, autre serveur, autre version).
+   */
+  hydrate(): boolean {
+    if (!this.token || this.me) return !!this.me
+    try {
+      const s = JSON.parse(localStorage.getItem(SNAP) ?? 'null') as Snap | null
+      if (!s || s.v !== SNAP_V || s.server !== this.server || !s.me?.id) return false
+      this.useLocal(s.me)
+      this.users = s.users ?? []
+      this.convs = s.convs ?? []
+      this.friends = s.friends ?? { friends: [], incoming: [], outgoing: [] }
+      this.setGuilds(s.guilds ?? [])
+      this.msgs = s.msgs ?? {}
+      for (const id of Object.keys(this.msgs)) this.stale.add(id)
+      if (this.conv && !this.convs.some((c) => c.id === this.conv)) this.conv = this.convs[0]?.id ?? null
+      return true
+    } catch { return false }
+  }
+
+  /** Copie locale de la session (au passage en arrière-plan, à la fermeture et toutes les 30 s). */
+  saveSnap() {
+    if (!this.me || !this.token || !this.synced) return
+    const ids = [...new Set([this.conv, this.currentChannel?.conversation_id, ...[...this.recent].reverse()].filter(Boolean) as string[])].slice(0, 8)
+    const msgs: Record<string, Message[]> = {}
+    for (const id of ids) { const l = this.msgs[id]; if (l?.length) msgs[id] = l.slice(-40) }
+    const base = { v: SNAP_V, server: this.server, me: this.me, users: this.users, convs: this.convs, friends: this.friends, guilds: this.guilds }
+    try {
+      let txt = JSON.stringify({ ...base, msgs })
+      if (txt.length > 1_500_000) txt = JSON.stringify({ ...base, msgs: {} })
+      localStorage.setItem(SNAP, txt)
+    } catch { /* stockage plein : tant pis, prochain lancement normal */ }
+  }
+
+  /** Reprend une session enregistrée. Lance une erreur si le serveur est injoignable (sauf si le cache a déjà tout affiché). */
   async resume() {
     if (!this.token) return
+    if (this.me) {
+      // Déjà affiché depuis le cache : le reste arrive en arrière-plan. Session expirée → retour à l'accueil (onUnauthorized).
+      void this.start(this.me, true)
+      this.api.me().then((me) => { if (this.me?.id === me.id) { this.me = me; this.adoptMe(me) } }).catch(() => {})
+      return
+    }
     const me = await this.api.me()
     await this.start(me)
   }
 
-  private async start(me: User) {
+  private useLocal(me: User) {
     this.me = me
     this.folders = loadRaw('folders.' + me.id, [])
     this.favs = loadRaw('favs.' + me.id, {})
     this.look = load('look.' + me.id, { ...DEFAULT_LOOK })
     this.adoptMe(me)
     this.myLocal = loadRaw('profile.' + me.id, null) ?? {}
+  }
+
+  private async start(me: User, cached = false) {
+    if (!cached) this.useLocal(me)
     // Le temps réel d'abord (en parallèle du chargement) : ce qui arrive pendant ce temps n'est pas perdu.
-    // Un seul chargement complet au démarrage ; le suivant n'aura lieu qu'après une vraie coupure.
+    // Tout part en même temps (liste, amis, serveurs ET messages de la discussion ouverte) : un seul aller-retour.
     this.connectGateway()
-    await this.reload()
+    clearInterval(this.snapT)
+    this.snapT = setInterval(() => { if (this.visible) this.saveSnap() }, 30000)
+    // Avec le cache, on connaît déjà le salon ouvert : ses messages partent aussi dans ce même aller-retour.
+    const first = [...new Set([this.conv, this.currentChannel?.conversation_id].filter(Boolean) as string[])]
+    await Promise.all([this.reload(), ...first.map((id) => this.fetchMsgs(id))])
     if (!this.conv || !this.convs.some((c) => c.id === this.conv)) this.conv = this.convs[0]?.id ?? null
-    if (this.conv) await this.openConv(this.conv)
+    // Pas d'attente ici : le chat affiche son squelette le temps que ses messages arrivent.
+    if (this.conv) void this.openConv(this.conv)
     const chConv = this.currentChannel?.conversation_id
-    if (chConv) await this.openConvData(chConv)
+    if (chConv) void this.openConvData(chConv)
+    this.saveSnap()
   }
 
   private connectGateway() {
@@ -384,6 +459,9 @@ class Store {
     const gw = new Gateway(() => this.api.wsUrl(), (e) => this.onEvent(e), (s) => {
       if (this.gw !== gw) return
       this.link = s
+      // Les essais ratés redisent « off » : le minuteur n'est lancé qu'une fois par coupure.
+      if (s === 'on') { clearTimeout(this.cutT); this.cutT = undefined; this.cut = false }
+      else if (!this.cut && !this.cutT) this.cutT = setTimeout(() => { this.cutT = undefined; this.cut = this.link === 'off' }, 2000)
       // Après plusieurs échecs, on vérifie si la session n'a pas tout simplement expiré.
       if (s === 'off' && gw.failures === 3) this.api.me().catch(() => {})
     })
@@ -393,8 +471,22 @@ class Store {
     gw.connect()
   }
 
-  /** Recharge tout depuis le serveur. `afterCut` : on vide les caches pour ne rien rater. */
-  private async reload(afterCut = false) {
+  /**
+   * Recharge tout depuis le serveur. `afterCut` : après une coupure (ou au lancement depuis le cache),
+   * les discussions ouvertes sont remises à jour tout de suite, les autres le seront à leur ouverture.
+   * Un seul chargement à la fois ; une demande pendant un chargement en relance un juste après.
+   */
+  private reload(afterCut = false): Promise<boolean> {
+    if (this.reloadQ) { this.reloadAgain = true; return this.reloadQ }
+    const run = async () => {
+      let ok = await this.reloadOnce(afterCut)
+      while (this.reloadAgain) { this.reloadAgain = false; ok = await this.reloadOnce(true) }
+      return ok
+    }
+    this.reloadQ = run().finally(() => (this.reloadQ = null))
+    return this.reloadQ
+  }
+  private async reloadOnce(afterCut: boolean): Promise<boolean> {
     try {
       const [users, convs, friends, guilds, vs] = await Promise.all([this.api.users(), this.api.conversations(), this.api.friends(), this.api.guilds(), this.api.voiceStates().catch(() => [] as VoiceState[])])
       this.voiceStates = Object.fromEntries(vs.map((v) => [v.room_id, v]))
@@ -410,26 +502,36 @@ class Store {
       this.convs = convs
       this.friends = friends
       this.setGuilds(guilds)
+      this.synced = true
       if (afterCut) {
         const keep = [this.conv, this.currentChannel?.conversation_id].filter(Boolean) as string[]
-        for (const id of Object.keys(this.msgs)) if (!keep.includes(id)) delete this.msgs[id]
-        for (const id of keep) {
-          const fresh = await this.api.messages(id)
-          const list = this.msgs[id] ?? []
-          // Chat riche : ce qui a été modifié ou supprimé pendant la coupure est remis à jour.
-          const ids = new Set(fresh.map((m) => m.id))
-          const from = fresh[0]?.created_at
-          for (let i = list.length - 1; i >= 0; i--) if (from && list[i].created_at >= from && !ids.has(list[i].id)) list.splice(i, 1)
-          for (const m of fresh) if (!insertSorted(list, m)) list[list.findIndex((x) => x.id === m.id)] = m
-          this.msgs[id] = list
-        }
+        // Les autres gardent leurs messages (affichés tout de suite) et se mettent à jour à leur ouverture.
+        for (const id of Object.keys(this.msgs)) if (!keep.includes(id)) this.stale.add(id)
+        await Promise.all(keep.map((id) => this.fetchMsgs(id)))
         const a = this.activeConv
         if (a && this.attending) this.markRead(a)
       }
       // Quelqu'un a décroché pendant la coupure.
       const out = this.outgoing
       if (out && this.inRoom(out.room).some((u) => u !== this.me?.id)) this.stopOutgoing()
-    } catch { /* on réessaiera à la prochaine reconnexion */ }
+      return true
+    } catch { return false /* on réessaiera à la prochaine reconnexion */ }
+  }
+
+  /** Derniers messages d'une discussion, fusionnés avec ce qu'on a déjà (sans rien perdre ni doubler). */
+  private async fetchMsgs(id: string) {
+    try {
+      const fresh = await this.api.messages(id)
+      this.stale.delete(id)
+      const list = this.msgs[id]
+      // Rien en cache, ou un trou entre le cache et la page reçue (longue absence) : on repart de la page reçue.
+      if (!list?.length || (fresh.length >= 50 && fresh[0].created_at > list[list.length - 1].created_at)) { this.msgs[id] = fresh; return }
+      // Chat riche : ce qui a été modifié ou supprimé entre-temps est remis à jour.
+      const ids = new Set(fresh.map((m) => m.id))
+      const from = fresh[0]?.created_at
+      for (let i = list.length - 1; i >= 0; i--) if (from && list[i].created_at >= from && !ids.has(list[i].id)) list.splice(i, 1)
+      for (const m of fresh) if (!insertSorted(list, m)) list[list.findIndex((x) => x.id === m.id)] = m
+    } catch { /* réessai à la prochaine ouverture */ }
   }
 
   private expired() {
@@ -445,6 +547,13 @@ class Store {
     this.gw?.close()
     this.gw = null
     this.helloSeen = false
+    this.synced = false
+    this.stale.clear()
+    clearInterval(this.snapT)
+    clearTimeout(this.cutT)
+    this.cutT = undefined
+    this.cut = false
+    localStorage.removeItem(SNAP)
     for (const t of Object.values(this.readT)) clearTimeout(t)
     this.readT = {}
     this.readMark = {}
@@ -490,10 +599,9 @@ class Store {
   async openConv(id: string) {
     this.conv = id
     this.touchCache(id)
-    if (!this.msgs[id]) {
-      // En cas d'erreur, on ne met rien en cache : on réessaiera à la prochaine ouverture.
-      try { this.msgs[id] = await this.api.messages(id) } catch { /* réessai plus tard */ }
-    }
+    // Pas encore là : on attend (squelette). En cache mais peut-être pas à jour : affiché tout de suite, rafraîchi derrière.
+    if (!this.msgs[id]) await this.fetchMsgs(id)
+    else if (this.stale.has(id)) void this.fetchMsgs(id)
     if (this.screen === 'dis' && this.attending) this.markRead(id)
   }
 
@@ -669,6 +777,8 @@ class Store {
         // Chaque nouvelle connexion après la première = il y a eu une coupure (même « silencieuse ») :
         // on recharge pour récupérer ce qui est arrivé entre-temps.
         if (this.helloSeen) this.reload(true)
+        // 1re connexion : si le chargement du démarrage a échoué (réseau absent au lancement), on le refait.
+        else if (!this.synced && !this.reloadQ) this.reload(true)
         this.helloSeen = true
         break
       case 'presence': {
@@ -787,7 +897,8 @@ class Store {
   }
   private async openConvData(id: string) {
     this.touchCache(id)
-    if (!this.msgs[id]) { try { this.msgs[id] = await this.api.messages(id) } catch { /* plus tard */ } }
+    if (!this.msgs[id]) await this.fetchMsgs(id)
+    else if (this.stale.has(id)) void this.fetchMsgs(id)
     if (this.activeConv === id && this.attending) this.markRead(id)
   }
   pickGuild(id: string | null) {

@@ -50,7 +50,7 @@
     {#if err}
       <p class="gmsg">{err}</p>
     {:else if !list}
-      <div class="mason">{#each { length: 8 } as _, i (i)}<span class="ph" style:height="{90 + ((i * 37) % 70)}px"></span>{/each}</div>
+      <div class="mason">{#each { length: 8 } as _, i (i)}<span class="ph sk" style:height="{90 + ((i * 37) % 70)}px"></span>{/each}</div>
     {:else if !list.length}
       <p class="gmsg">Aucun GIF trouvé. Essaie un autre mot !</p>
     {:else}
@@ -74,7 +74,6 @@
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; overscroll-behavior: contain }
   .mason { column-count: 2; column-gap: 6px }
   .gif, .ph { display: block; width: 100%; margin-bottom: 6px; break-inside: avoid; border-radius: 10px; background: var(--surface2) }
-  .ph { animation: pulse 1.2s ease-in-out infinite alternate }
   .gif { position: relative; padding: 0; border: 0; overflow: hidden; cursor: pointer; animation: up calc(.45s * var(--spd)) var(--ease) both; animation-delay: calc(var(--i) * 30ms * var(--spd)); transition: transform calc(.25s * var(--spd)) var(--ease), box-shadow .25s }
   .gif img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity calc(.4s * var(--spd)) ease }
   .gif img:global(.ok) { opacity: 1 }
@@ -84,5 +83,4 @@
   @media (min-width: 700px) { .mason { column-count: 3 } }
   @media (max-width: 600px) { .gp { left: 6px; right: 6px; width: auto; max-width: none } }
   @keyframes gpIn { from { opacity: 0; transform: translateY(18px) scale(.94) } to { opacity: 1; transform: none } }
-  @keyframes pulse { from { opacity: .45 } to { opacity: 1 } }
 </style>

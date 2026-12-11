@@ -8,6 +8,7 @@
   import { ini, col } from '../lib/util'
   import { copyText } from '../lib/notify'
   import Confirm from '../components/Confirm.svelte'
+  import Skeleton from '../components/Skeleton.svelte'
   import { ask } from '../lib/ui-helpers.svelte'
   import type { Member, Invite, User, Role } from '../lib/api'
 
@@ -40,6 +41,8 @@
 
   // membres
   let members = $state<Member[]>([])
+  /** Serveur dont la liste de membres est affichée (sinon : squelette). */
+  let membersOf = $state<string | null>(null)
   let memberMenu = $state<string | null>(null)
 
   const g = $derived(app.currentGuild)
@@ -59,7 +62,7 @@
     void g?.member_count
     void g?.my_role
     if (!id) { members = []; return }
-    app.members(id).then((m) => { if (app.guild === id) members = m }).catch(() => {})
+    app.members(id).then((m) => { if (app.guild === id) { members = m; membersOf = id } }).catch(() => {})
   })
   $effect(() => { app.guild; panel = ''; err = ''; info = ''; invite = null; memberMenu = null; confirmDel = ''; confirmLeave = false; chEdit = null })
 
@@ -309,7 +312,7 @@
           <div style="display:flex;align-items:baseline;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border);min-width:0">
             <h2 style="margin:0;font:700 17px 'Space Grotesk',sans-serif;white-space:nowrap"># {ch.name}</h2>
             {#if ch.topic}<span style="font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{ch.topic}</span>{/if}
-            {#if app.link === 'off'}<span role="status" style="margin-left:auto;font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
+            {#if app.cut}<span role="status" style="margin-left:auto;font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
           </div>
           <ChatPanel convId={ch.conversation_id} placeholder="Écrire dans #{ch.name}" empty="Bienvenue dans #{ch.name} ! C'est le début du salon." />
         {:else}
@@ -320,7 +323,8 @@
       <!-- Membres -->
       {#if showMembers}
         <aside class="gmembers card flat msg" aria-label="Membres">
-          <span class="gcat">Membres · {members.length}</span>
+          <span class="gcat">Membres{membersOf === g.id ? ` · ${members.length}` : ''}</span>
+          {#if membersOf !== g.id}<Skeleton kind="rows" n={5} label="Chargement des membres" />{:else}
           {#each members as m (m.user.id)}
             <div style="position:relative">
               <button class="gmem" onclick={() => (memberMenu = memberMenu === m.user.id ? null : m.user.id)} aria-expanded={memberMenu === m.user.id}>
@@ -349,6 +353,7 @@
               {/if}
             </div>
           {/each}
+          {/if}
           {#if info && !panel}<p role="status" style="margin:6px 0 0;font-size:12px;color:var(--ok)">{info}</p>{/if}
           {#if err && !panel}<p role="alert" style="margin:6px 0 0;font-size:12px;color:var(--danger)">{err}</p>{/if}
         </aside>

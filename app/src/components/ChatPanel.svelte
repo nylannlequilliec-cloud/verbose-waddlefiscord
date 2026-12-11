@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Skeleton from './Skeleton.svelte'
   // Liste des messages + champ de saisie, pour une discussion privée comme pour un salon de serveur.
   // Chat riche : réponses, modification, suppression, réactions emoji, mentions @pseudo, copie.
   // PC : barre d'actions au survol ; tactile : appui long → feuille d'actions en bas de l'écran.
@@ -540,7 +541,8 @@
       {@const mt = view.meta.get(m.id)!}
       <MessageRow {m} first={mt.first} day={mt.day} newMark={newFrom === m.id} {ctx} />
     {:else}
-      <p style="margin:auto;color:var(--muted);font-size:14px;text-align:center;padding:0 12px">{list ? empty : 'Chargement…'}</p>
+      {#if list}<p style="margin:auto;color:var(--muted);font-size:14px;text-align:center;padding:0 12px">{empty}</p>
+      {:else}<Skeleton kind="msgs" n={7} label="Chargement des messages" />{/if}
     {/each}
   </div>
   {#if !atBottom && (newWhileUp > 0 || farUp)}

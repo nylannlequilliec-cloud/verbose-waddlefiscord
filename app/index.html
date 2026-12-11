@@ -5,8 +5,70 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>Fiscord</title>
+    <!-- Couleurs du thème choisi, pour que le squelette de démarrage ait déjà les bonnes couleurs. -->
+    <script src="/boot.js"></script>
+    <style>
+      /* Squelette de démarrage : visible dès la 1re image, avant même le chargement du code.
+         Il imite la vraie interface (barre du haut, liste des discussions, chat) et disparaît en fondu. */
+      html,body{margin:0;height:100%;background:var(--b-bg,#0d0e12)}
+      #boot{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:var(--b-bg,#0d0e12);pointer-events:none;transition:opacity .35s ease;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+      #boot.out{opacity:0}
+      #boot i,#boot u,#boot s,#boot .bin{display:block;flex-shrink:0;background:var(--b-sk,rgba(233,235,242,.07));position:relative;overflow:hidden}
+      #boot i::after,#boot u::after,#boot s::after,#boot .bin::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--b-sh,rgba(233,235,242,.08)),transparent);animation:bsk 1.5s ease-in-out infinite}
+      @keyframes bsk{to{transform:translateX(100%)}}
+      #boot .bh{height:64px;display:flex;align-items:center;gap:16px;padding:0 20px;background:var(--b-surface,#171920);border-bottom:1px solid var(--b-border,#2a2e39)}
+      #boot .bh i{width:48px;height:44px;border-radius:13px}
+      #boot .bh .nav{flex:1;display:flex;justify-content:space-around}
+      #boot .bh .sep{width:3px;height:30px;border-radius:2px;background:var(--b-text,#e9ebf2);opacity:.35}
+      #boot .bh .r{display:flex;gap:8px;align-items:center}
+      #boot .bh .r i{width:44px;border-radius:50%}
+      #boot .bm{flex:1;min-height:0;display:flex;gap:12px;padding:16px}
+      #boot .bl{width:68px;display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px 0;background:var(--b-surface,#171920);border:1px solid var(--b-border,#2a2e39);border-radius:var(--b-radius,18px)}
+      #boot u{width:40px;height:40px;border-radius:50%}
+      #boot .bc{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--b-surface,#171920);border:1px solid var(--b-border,#2a2e39);border-radius:var(--b-radius,18px);overflow:hidden}
+      #boot .bt{height:56px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--b-border,#2a2e39)}
+      #boot s{height:12px;border-radius:6px}
+      #boot .bt s{height:16px;width:160px}
+      #boot .bt .x{margin-left:auto;width:110px;height:40px;border-radius:12px}
+      #boot .bmsgs{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;padding:16px;overflow:hidden}
+      #boot .bmsgs p{margin:0;display:flex;gap:12px;align-items:flex-start}
+      #boot .bmsgs p span{flex:1;display:flex;flex-direction:column;gap:8px}
+      #boot .bmsgs p u{width:36px;height:36px}
+      #boot .bmsgs .me{flex-direction:row-reverse}
+      #boot .bmsgs .me span{align-items:flex-end}
+      #boot .bmsgs .me u{visibility:hidden}
+      #boot .bin{height:46px;margin:0 14px 14px;border-radius:14px}
+      @media (max-width:760px){
+        #boot .bh{padding:0 10px;gap:8px}
+        #boot .bh .r i:nth-child(n+3){display:none}
+        #boot .bm{flex-direction:column;gap:8px;padding:12px}
+        #boot .bl{flex-direction:row;width:auto;height:62px;padding:0 10px}
+        #boot .bt .x{width:44px}
+      }
+      @media (prefers-reduced-motion:reduce){#boot i::after,#boot u::after,#boot s::after,#boot .bin::after{animation-duration:3s}}
+    </style>
   </head>
   <body>
+    <div id="boot" aria-hidden="true">
+      <div class="bh">
+        <div class="nav"><i></i><i></i><i></i></div>
+        <div class="r"><b class="sep"></b><i></i><i></i><i></i></div>
+      </div>
+      <div class="bm">
+        <div class="bl"><u></u><u></u><u></u><u></u><u></u></div>
+        <div class="bc">
+          <div class="bt"><s></s><i class="x"></i></div>
+          <div class="bmsgs">
+            <p><u></u><span><s style="width:110px;height:10px"></s><s style="width:58%"></s><s style="width:34%"></s></span></p>
+            <p class="me"><u></u><span><s style="width:42%"></s></span></p>
+            <p><u></u><span><s style="width:90px;height:10px"></s><s style="width:66%"></s></span></p>
+            <p class="me"><u></u><span><s style="width:28%"></s><s style="width:50%"></s></span></p>
+            <p><u></u><span><s style="width:120px;height:10px"></s><s style="width:40%"></s><s style="width:72%"></s></span></p>
+          </div>
+          <div class="bin"></div>
+        </div>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

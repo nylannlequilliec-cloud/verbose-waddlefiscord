@@ -258,15 +258,18 @@ export class Api {
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
+/** Attente avant chaque nouvel essai après une coupure : le 1er est immédiat (comme Discord), puis on espace. */
+const RETRY = [0, 300, 700, 1200, 2000, 3500, 6000, 8000]
+
 /**
- * Gateway avec reconnexion automatique (1 s → 15 s), ping toutes les 25 s, et détection des
+ * Gateway avec reconnexion automatique (immédiate, puis 0,3 s → 8 s), ping toutes les 25 s, et détection des
  * connexions « zombies » : sans aucune nouvelle du serveur pendant 60 s, on coupe et on se reconnecte.
  * Chaque coupure, même silencieuse (socket remplacée par poke()), est signalée par 'off' : l'app
  * recharge alors ce qu'elle a pu rater.
  */
 export class Gateway {
   private ws: WebSocket | null = null
-  private retry = 1000
+  private attempt = 0
   private closed = false
   private ping: ReturnType<typeof setInterval> | undefined
   private lastSeen = 0
@@ -298,7 +301,7 @@ export class Gateway {
     const ws = new WebSocket(this.url())
     this.ws = ws
     ws.onopen = () => {
-      this.retry = 1000
+      this.attempt = 0
       this.failures = 0
       this.lastSeen = Date.now()
       this.up = true
@@ -321,20 +324,31 @@ export class Gateway {
       if (ev.code === 4001) { this.closed = true; this.onState('off'); this.onRevoked?.(); return }
       this.onState('off')
       this.failures++
-      if (!this.closed) this.reconnectTimer = setTimeout(() => this.connect(), (this.retry = Math.min(this.retry * 2, 15000)))
+      if (this.closed) return
+      // Un peu de hasard : si le serveur redémarre, tout le monde ne revient pas à la même milliseconde.
+      const d = RETRY[Math.min(this.attempt++, RETRY.length - 1)]
+      this.reconnectTimer = setTimeout(() => this.connect(), d + Math.random() * Math.min(d * 0.3, 800))
     }
   }
 
-  /** Appelé au retour de veille / retour du réseau : vérifie tout de suite la connexion. */
-  poke() {
+  /**
+   * Appelé au retour au premier plan / retour du réseau (`away` = temps passé en arrière-plan, en ms) :
+   * vérifie tout de suite la connexion. Socket fermée, ou partie plus longtemps que le délai du serveur
+   * (75 s sans ping = coupée de son côté) : on rebranche directement. Sinon un ping, et sans réponse
+   * en 1,5 s on rebranche (avant : 5 s d'attente).
+   */
+  poke(away = 0) {
     if (this.closed) return
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) { this.connect(); return }
-    if (this.ws.readyState === WebSocket.OPEN) {
-      const before = this.lastSeen
-      const ws = this.ws
-      this.send({ type: 'ping' })
-      setTimeout(() => { if (this.lastSeen === before && this.ws === ws && ws.readyState === WebSocket.OPEN) this.connect() }, 5000)
+    if (this.ws.readyState === WebSocket.CONNECTING) {
+      if (away === Infinity) this.connect() // le réseau vient de revenir : la tentative en cours est sans doute perdue
+      return
     }
+    if (away > 70000 && Date.now() - this.lastSeen > 70000) { this.connect(); return }
+    const before = this.lastSeen
+    const ws = this.ws
+    this.send({ type: 'ping' })
+    setTimeout(() => { if (this.lastSeen === before && this.ws === ws && ws.readyState === WebSocket.OPEN) this.connect() }, 1500)
   }
 
   send(ev: unknown) {

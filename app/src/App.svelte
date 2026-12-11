@@ -18,15 +18,28 @@
   import Contacts from './screens/Contacts.svelte'
   import Communautes from './screens/Communautes.svelte'
 
+  import Skeleton from './components/Skeleton.svelte'
+
   updater.start()
-  let booting = $state(!!app.token)
+  // Session enregistrée : on réaffiche tout de suite la dernière session (cache), le serveur suit derrière.
+  app.hydrate()
+  let booting = $state(!!app.token && !app.me)
   let bootErr = $state('')
 
   async function boot() {
-    booting = true; bootErr = ''
+    if (!app.me) booting = true
+    bootErr = ''
     try { await app.resume() } catch (e) { if (app.token) bootErr = (e as Error).message } finally { booting = false }
   }
   if (app.token) boot()
+  // Le squelette de démarrage (index.html, visible avant le code) part en fondu dès qu'il y a mieux à montrer.
+  $effect(() => {
+    if (booting) return
+    const el = document.getElementById('boot')
+    if (!el) return
+    el.classList.add('out')
+    setTimeout(() => el.remove(), 400)
+  })
 
   const light = $derived(isLight(app.look.theme.bg))
   /** Thème + réglages d'apparence (saturation, contraste élevé, dégradés, taille du texte…). */
@@ -72,14 +85,15 @@
         {#if app.screen === 'dis'}<Discussion />
         {:else if app.screen === 'con'}<Contacts />
         {:else if app.screen === 'com'}<Communautes />
-        {:else if settingsMod}<settingsMod.default />{:else}<p style="color:var(--muted)">Chargement…</p>{/if}
+        {:else if settingsMod}<settingsMod.default />{:else}<div class="card flat" style="max-width:900px;margin:0 auto;padding:20px"><Skeleton kind="page" n={7} label="Chargement des paramètres" /></div>{/if}
       {/key}
     </main>
     <Ring />
     <ProfileCard />
     {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
-    <div style="flex:1;display:grid;place-items:center;color:var(--muted)">Connexion…</div>
+    <!-- Le squelette de démarrage (index.html) reste affiché par-dessus. -->
+    <div style="flex:1" role="status" aria-label="Connexion…"></div>
   {:else if bootErr && app.token}
     <div style="flex:1;display:grid;place-items:center;padding:20px">
       <div class="card flat scr" style="width:min(400px,100%);padding:24px;display:flex;flex-direction:column;gap:12px;text-align:center">

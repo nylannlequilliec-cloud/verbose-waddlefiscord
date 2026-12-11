@@ -67,7 +67,7 @@
             {#if conv.members.length > 8}<span style="margin-left:4px;font-size:12px;color:var(--muted)">+{conv.members.length - 8}</span>{/if}
           </span>
           <div style="flex:1"></div>
-          {#if app.link === 'off'}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
+          {#if app.cut}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
           {#if !here}
             <button class="btn" class:ringing={inside.length > 0} onclick={() => app.joinCall(conv.id)} disabled={app.joining === conv.id}
               aria-label={inside.length ? `Rejoindre l'appel (${inside.length} dedans)` : 'Appeler'}
