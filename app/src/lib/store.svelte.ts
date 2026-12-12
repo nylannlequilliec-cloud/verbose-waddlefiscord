@@ -60,6 +60,9 @@ export const DEFAULT_PREFS = {
   reduceMotion: false, highContrast: false, dyslexia: false, underline: false, profileFx: true,
   // Avancé
   devMode: false,
+  // Lot 5 : noms à côté des icônes de la barre du haut ; mode muet (id → fin en ms, -1 = toujours)
+  // et discussions épinglées en haut de la liste (gardés sur cet appareil).
+  navLabels: false, mutes: {} as Record<string, number>, pins: [] as string[],
 }
 export type Prefs = typeof DEFAULT_PREFS
 
@@ -152,6 +155,10 @@ class Store {
   conv = $state<string | null>(localStorage.getItem('fiscord.conv') || null)
   alt = $state(false)
   search = $state(false)
+  /** Recherche limitée à une discussion ou un salon (bouton loupe de l'en-tête), sinon partout. */
+  searchScope = $state<string | null>(null)
+  /** Saut demandé vers un message (résultat de recherche) : la discussion le charge puis le montre. */
+  jumpReq = $state<{ conv: string; id: string } | null>(null)
   prof = $state(false)
   status = $state<Status>(({ on: 'online', away: 'idle' } as Record<string, Status>)[localStorage.getItem('fiscord.status') ?? ''] ?? (localStorage.getItem('fiscord.status') as Status) ?? 'online')
   /** Statut perso (texte + emoji + expiration). */
@@ -379,8 +386,56 @@ class Store {
       if (a && this.visible) this.markRead(a)
     } else if (this.pttHeld) this.pttHeld = false // touche relâchée hors de la fenêtre
   }
-  totalUnread = $derived(this.convs.reduce((n, c) => n + (c.unread || 0), 0))
-  guildUnread = $derived(this.guilds.some((g) => g.channels.some((c) => c.unread > 0)))
+  // Les discussions, salons et serveurs en sourdine ne comptent pas dans les pastilles.
+  totalUnread = $derived(this.convs.reduce((n, c) => n + (this.isMuted(c.id) ? 0 : c.unread || 0), 0))
+  guildUnread = $derived(this.guilds.some((g) => !this.isMuted(g.id) && g.channels.some((c) => c.unread > 0 && !this.isMuted(c.id))))
+
+  // ---------- mode muet et épingles (gardés sur cet appareil)
+  /** Fin de la sourdine (ms, -1 = jusqu'à nouvel ordre), ou null si pas en sourdine. `id` : discussion, salon ou serveur. */
+  muteUntil(id: string | null | undefined): number | null {
+    if (!id) return null
+    const t = this.prefs.mutes?.[id]
+    if (t === undefined || (t !== -1 && t <= this.now)) return null
+    return t
+  }
+  isMuted(id: string | null | undefined) { return this.muteUntil(id) !== null }
+  /** Une conversation est-elle en sourdine (elle-même, ou son salon, ou son serveur) ? */
+  convMuted(convId: string): boolean {
+    if (this.isMuted(convId)) return true
+    const x = this.chanCtx(convId)
+    return !!x && (this.isMuted(x.c.id) || this.isMuted(x.g.id))
+  }
+  /** Sourdine pour `minutes` (null = jusqu'à ce que je la retire). */
+  mute(id: string, minutes: number | null) {
+    this.prefs.mutes = { ...this.prefs.mutes, [id]: minutes === null ? -1 : Date.now() + minutes * 60000 }
+  }
+  unmute(id: string) {
+    const m = { ...this.prefs.mutes }
+    delete m[id]
+    this.prefs.mutes = m
+  }
+  /** Texte court : « jusqu'à 18:30 », « jusqu'à nouvel ordre ». */
+  muteLabel(id: string): string {
+    const t = this.muteUntil(id)
+    if (t === null) return ''
+    if (t === -1) return "jusqu'à nouvel ordre"
+    const d = new Date(t)
+    const same = d.toDateString() === new Date(this.now).toDateString()
+    return "jusqu'à " + (same ? '' : d.toLocaleDateString('fr-FR', { weekday: 'short' }) + ' ') + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+  }
+  isPinned(id: string) { return !!this.prefs.pins?.includes(id) }
+  togglePin(id: string) {
+    const p = this.prefs.pins ?? []
+    this.prefs.pins = p.includes(id) ? p.filter((x) => x !== id) : [id, ...p]
+  }
+  /** Discussions : épinglées d'abord (dans l'ordre où je les ai épinglées), puis les plus récentes. */
+  sortedConvs = $derived.by(() => {
+    const pins = this.prefs.pins ?? []
+    if (!pins.length) return this.convs
+    const byId = new Map(this.convs.map((c) => [c.id, c]))
+    const top = pins.map((id) => byId.get(id)).filter((c): c is Conversation => !!c)
+    return [...top, ...this.convs.filter((c) => !pins.includes(c.id))]
+  })
   private channelOf(convId: string): Channel | undefined {
     for (const g of this.guilds) for (const c of g.channels) if (c.conversation_id === convId) return c
   }
@@ -830,7 +885,9 @@ class Store {
       if (watching) this.markRead(m.conversation_id)
       else if (!fromMe) {
         ch.unread = (ch.unread || 0) + 1
-        if (this.prefs.guildAll || this.mentionsMe(m.content, m.conversation_id)) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
+        // En sourdine : seule une mention directe (@monpseudo) sonne encore.
+        const loud = this.convMuted(m.conversation_id) ? mentions(m.content, this.me?.username) : this.prefs.guildAll || this.mentionsMe(m.content, m.conversation_id)
+        if (loud) this.ping(`${this.user(m.author_id)?.display_name ?? 'Quelqu\'un'} · #${ch.name}`, m.content)
       }
       return
     }
@@ -839,7 +896,7 @@ class Store {
     this.convs = [updated, ...this.convs.filter((_, j) => j !== i)]
     if (!fromMe) {
       if (watching) this.markRead(m.conversation_id)
-      else this.signal(updated, m)
+      else if (!this.isMuted(m.conversation_id)) this.signal(updated, m)
     }
   }
 
@@ -1300,6 +1357,30 @@ class Store {
     await this.openConv(r.conv)
     await this.joinCall(r.conv)
   }
+
+  // ---------- lot 5 : recherche dans les messages, admin
+  searchMessages(q: string, conv?: string | null) { return this.api.searchMessages(q, { conv: conv ?? undefined, limit: 25 }) }
+  /** Ouvre la discussion ou le salon d'un message et le montre (en rechargeant l'historique si besoin). */
+  async goToMessage(m: Message) {
+    const x = this.chanCtx(m.conversation_id)
+    this.jumpReq = { conv: m.conversation_id, id: m.id }
+    if (x) {
+      this.go('com')
+      if (this.guild !== x.g.id) this.pickGuild(x.g.id)
+      this.pickChannel(x.c.id)
+    } else {
+      this.go('dis')
+      await this.openConv(m.conversation_id)
+    }
+  }
+  /** Où est ce message : « Léa » (discussion) ou « #général · Les potes » (salon). */
+  placeOf(convId: string): string {
+    const x = this.chanCtx(convId)
+    if (x) return `#${x.c.name} · ${x.g.name}`
+    return this.convName(this.convs.find((c) => c.id === convId)) || 'Discussion'
+  }
+  adminMe() { return this.api.adminMe() }
+  adminReset(username: string) { return this.api.adminReset(username) }
 
   /** Ouvre la discussion privée avec quelqu'un (la crée si besoin). Pas ami : on va sur Contacts. */
   async openDm(userId: string) {

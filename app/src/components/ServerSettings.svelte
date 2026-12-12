@@ -533,7 +533,7 @@
   .box{padding:18px;display:flex;flex-direction:column;gap:10px;min-width:0}
   .box.danger{border-color:var(--danger);margin-bottom:14px}
   h2{margin:0;font-size:16px;display:flex;align-items:center;gap:8px}
-  h3{margin:12px 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  h3{margin:12px 0 2px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
   p{margin:0}
   .hint{font-size:12px;color:var(--muted);font-weight:400}
   .lb{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:4px}

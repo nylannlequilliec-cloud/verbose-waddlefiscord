@@ -4,6 +4,7 @@ mod error;
 mod gateway;
 mod gifs;
 mod guilds;
+mod lot5;
 mod messages;
 mod models;
 mod profiles;

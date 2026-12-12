@@ -47,5 +47,6 @@
   {:else if name === 'callout'}<path d="M7 17 17 7M9 7h8v8" />
   {:else if name === 'callmiss'}<path d="m4 7 6 6 4-4 6 6M20 10v5h-5" />
   {:else if name === 'grip'}<circle cx="9" cy="6" r="1.2" /><circle cx="15" cy="6" r="1.2" /><circle cx="9" cy="12" r="1.2" /><circle cx="15" cy="12" r="1.2" /><circle cx="9" cy="18" r="1.2" /><circle cx="15" cy="18" r="1.2" />
+  {:else if name === 'belloff'}<path d="M9 5.3A6 6 0 0 1 18 11v4M6 11v5l-2 2h12M10 21h4M3 3l18 18" />
   {/if}
 </svg>

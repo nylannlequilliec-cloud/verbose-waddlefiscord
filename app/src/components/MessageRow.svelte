@@ -226,7 +226,7 @@
   .sp.on { background: color-mix(in srgb, var(--text) 12%, transparent); color: inherit; cursor: auto; user-select: text }
   .flash .bub, .editing .bub { box-shadow: 0 0 0 2px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 45%, transparent) }
   .me.flash .bub, .me.editing .bub { box-shadow: 0 0 0 2px var(--text) }
-  .at { font-weight: 700; color: var(--accent) }
+  .at { font-weight: 700; color: color-mix(in srgb, var(--accent) 72%, var(--text)) }
   .at.self { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 5px; padding: 0 3px }
   .me .at { color: inherit; text-decoration: underline }
   .pinm { display: inline-grid; vertical-align: -1px; margin-left: 5px; color: var(--accent) }
@@ -236,7 +236,7 @@
   .blkb:hover { background: var(--surface2); color: var(--text) }
   .rxe :global(.cemo) { width: 18px; height: 18px; vertical-align: middle }
   .bub.big :global(.cemo) { width: 48px; height: 48px }
-  .edt { font-size: 11px; opacity: .7; white-space: nowrap; margin-left: 5px }
+  .edt { font-size: 12px; opacity: .7; white-space: nowrap; margin-left: 5px }
   .inv { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 10px; border-radius: 12px; background: var(--bg); color: var(--text); white-space: normal }
   :global(.t) .bub { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
 
@@ -277,7 +277,7 @@
 
   /* séparateurs : jour, nouveaux messages */
   .dsep { align-self: center; font-size: 12px; color: var(--muted); padding: 6px 12px; border-radius: 999px; background: var(--surface2); margin: 8px 0 }
-  .newdiv { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; color: var(--accent); font: 700 11px Inter, sans-serif; text-transform: uppercase; letter-spacing: .06em; animation: side calc(.5s * var(--spd)) var(--ease) both }
+  .newdiv { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; color: var(--accent); font: 700 12px Inter, sans-serif; text-transform: uppercase; letter-spacing: .06em; animation: side calc(.5s * var(--spd)) var(--ease) both }
   .newdiv::before { content: ""; flex: 1; height: 2px; border-radius: 1px; background: linear-gradient(90deg, transparent, var(--accent)) }
   .newdiv span { padding: 2px 8px; border-radius: 6px; background: var(--accent); color: var(--on-accent) }
 </style>

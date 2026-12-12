@@ -107,7 +107,7 @@
   .em{font-size:18px;line-height:1}
   .act{margin:6px 0 0;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ok);font-weight:600}
   .sec{margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--bg)}
-  h3{margin:0 0 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  h3{margin:0 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
   .bio{margin:0;font-size:14px;line-height:1.5;white-space:pre-line;overflow-wrap:anywhere}
   .mut{margin:8px 0 0;font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
   .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}

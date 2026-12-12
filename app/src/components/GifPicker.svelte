@@ -70,7 +70,7 @@
   .sbar { display: flex; align-items: center; gap: 8px; margin: 10px 10px 4px; padding: 0 12px; height: 40px; border-radius: 11px; background: var(--bg); border: 1px solid var(--field); color: var(--muted) }
   .sbar:focus-within { border-color: var(--accent) }
   .sbar input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font: 15px Inter, sans-serif }
-  .hd { padding: 4px 14px 6px; font: 700 11px Inter, sans-serif; text-transform: uppercase; letter-spacing: .05em; color: var(--muted) }
+  .hd { padding: 4px 14px 6px; font: 700 12px Inter, sans-serif; text-transform: uppercase; letter-spacing: .05em; color: var(--muted) }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; overscroll-behavior: contain }
   .mason { column-count: 2; column-gap: 6px }
   .gif, .ph { display: block; width: 100%; margin-bottom: 6px; break-inside: avoid; border-radius: 10px; background: var(--surface2) }

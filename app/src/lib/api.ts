@@ -257,6 +257,14 @@ export class Api {
   voiceLeave() { return this.req('POST', '/api/voice/leave') }
   voiceStates() { return this.req<VoiceState[]>('GET', '/api/voice/states') }
   calls(limit = 40) { return this.req<CallLog[]>('GET', `/api/calls?limit=${limit}`) }
+  // ---- lot 5 : recherche dans les messages, admin
+  searchMessages(q: string, o: { conv?: string; author?: string; has?: 'image' | 'file' | 'link'; limit?: number } = {}) {
+    const p = new URLSearchParams({ q })
+    for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== '') p.set(k, String(v))
+    return this.req<{ messages: Message[] }>('GET', `/api/search?${p}`)
+  }
+  adminMe() { return this.req<{ admin: boolean; invite_code: string | null }>('GET', '/api/admin/me') }
+  adminReset(username: string) { return this.req<{ username: string; password: string; sessions_closed: number }>('POST', '/api/admin/reset-password', { username }) }
 
   wsUrl() {
     return this.base.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(this.token ?? '')

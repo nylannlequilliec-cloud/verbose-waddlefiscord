@@ -464,7 +464,7 @@
   .dmenu{width:min(300px,calc(100vw - 24px))}
   .qpick{width:210px}
   @keyframes pop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
-  .dh{font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:8px 8px 4px}
+  .dh{font:700 12px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:8px 8px 4px}
   .ditem,.qi{all:unset;display:flex;align-items:center;gap:8px;min-height:38px;padding:0 10px;border-radius:9px;font-size:13px;color:var(--text);cursor:pointer;transition:background .15s,transform calc(.15s*var(--spd)) var(--ease)}
   .ditem:hover,.qi:hover,.ditem:focus-visible,.qi:focus-visible{background:var(--surface2)}
   .ditem:active,.qi:active{transform:scale(.97)}

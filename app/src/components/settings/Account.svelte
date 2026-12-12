@@ -1,6 +1,8 @@
 <script lang="ts">
   // Compte : pseudo affiché, mot de passe, déconnexion (d'ici ou de partout).
   import { app } from '../../lib/store.svelte'
+  import { ask } from '../../lib/ui-helpers.svelte'
+  import { copyText } from '../../lib/notify'
   let curPw = $state('')
   let newPw = $state('')
   let newPw2 = $state('')
@@ -20,6 +22,24 @@
       curPw = newPw = newPw2 = ''
     } catch (x) { pwMsg = (x as Error).message } finally { pwBusy = false }
   }
+
+  // ---------- admin : mot de passe oublié d'un ami, lien d'invitation de l'appli
+  let admin = $state(false)
+  let appCode = $state<string | null>(null)
+  let who = $state('')
+  let reset = $state<{ username: string; password: string } | null>(null)
+  let adMsg = $state('')
+  let copiedKey = $state('')
+  $effect(() => { app.adminMe().then((r) => { admin = r.admin; appCode = r.invite_code }).catch(() => {}) })
+  async function doReset(e: Event) {
+    e.preventDefault()
+    const u = who.trim().replace(/^@/, '').toLowerCase()
+    if (!u) return
+    adMsg = ''; reset = null
+    if (!(await ask({ title: `Nouveau mot de passe pour @${u} ?`, text: 'Son ancien mot de passe ne marchera plus et ses appareils seront déconnectés. Tu lui donneras le nouveau.', ok: 'Réinitialiser', danger: true }))) return
+    try { reset = await app.adminReset(u); who = '' } catch (x) { adMsg = (x as Error).message }
+  }
+  async function cp(key: string, text: string) { if (await copyText(text)) { copiedKey = key; setTimeout(() => (copiedKey = ''), 1600) } }
 </script>
 
 <form onsubmit={savePw} style="display:flex;flex-direction:column;gap:8px">
@@ -38,3 +58,33 @@
     {/if}
   </div>
 </form>
+
+{#if admin}
+  <section class="adm" aria-label="Admin">
+    <h4>Tu es l'admin de ce serveur Fiscord</h4>
+    <p>Un ami a oublié son mot de passe ? Donne-lui un nouveau mot de passe ici.</p>
+    <form onsubmit={doReset} style="display:flex;gap:8px;flex-wrap:wrap">
+      <label class="sr" for="adm-u">Pseudo de ton ami</label>
+      <input id="adm-u" class="field" bind:value={who} placeholder="@pseudo" autocapitalize="none" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px">
+      <button class="btn" type="submit" disabled={!who.trim()} style="background:var(--surface2);color:var(--text)">Réinitialiser</button>
+    </form>
+    {#if adMsg}<span role="alert" style="font-size:13px;color:var(--danger)">{adMsg}</span>{/if}
+    {#if reset}
+      <p role="status">Nouveau mot de passe de @{reset.username} : <code>{reset.password}</code>
+        <button class="btn sm" type="button" onclick={() => cp('pw', reset!.password)}>{copiedKey === 'pw' ? 'Copié !' : 'Copier'}</button><br>
+        <small>Envoie-le-lui en privé. Il pourra le changer dans Paramètres → Confidentialité.</small></p>
+    {/if}
+    {#if appCode}
+      <p>Lien d'invitation de l'appli (pour quelqu'un qui n'est dans aucun de tes serveurs) :<br><code>{app.server}/i/{appCode}</code>
+        <button class="btn sm" type="button" onclick={() => cp('inv', `${app.server}/i/${appCode}`)}>{copiedKey === 'inv' ? 'Copié !' : 'Copier'}</button></p>
+    {/if}
+  </section>
+{/if}
+
+<style>
+  .adm{display:flex;flex-direction:column;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+  .adm h4{margin:0;font-size:14px}
+  .adm p{margin:0;font-size:13px;color:var(--muted);line-height:1.6}
+  .adm code{font:600 13px 'JetBrains Mono',monospace;color:var(--text);background:var(--bg);padding:3px 6px;border-radius:6px;overflow-wrap:anywhere}
+  .btn.sm{height:32px;padding:0 10px;font-size:13px;background:var(--surface2);color:var(--text);margin-left:6px}
+</style>

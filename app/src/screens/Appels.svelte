@@ -291,7 +291,7 @@
   .pa+.pa{margin-left:-14px}
   .rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
   .rt b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .cnt{margin-left:6px;font-size:11px;font-weight:700;color:var(--muted)}
+  .cnt{margin-left:6px;font-size:12px;font-weight:700;color:var(--muted)}
   .k{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);min-width:0}
   .k :global(svg){flex-shrink:0}
   .kt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

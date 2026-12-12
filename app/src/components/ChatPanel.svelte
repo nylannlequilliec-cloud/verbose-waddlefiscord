@@ -529,6 +529,21 @@
   }
   const iReacted = (emoji: string, m: Message) => !!app.me && !!m.reactions?.some((rx) => rx.emoji === emoji && rx.user_ids.includes(app.me!.id))
 
+  // Saut vers un message trouvé par la recherche : on recharge l'historique jusqu'à lui si besoin.
+  $effect(() => {
+    const r = app.jumpReq
+    if (!r || r.conv !== convId || !app.msgs[convId]) return
+    app.jumpReq = null
+    void (async () => {
+      for (let i = 0; i < 40 && !app.msgs[convId]?.some((m) => m.id === r.id); i++) {
+        if (!(await app.loadOlder(convId))) break
+      }
+      await tick()
+      if (app.msgs[convId]?.some((m) => m.id === r.id)) await jump(r.id)
+      else app.toast('Message introuvable (supprimé ?)')
+    })()
+  })
+
   async function jump(id: string) {
     const need = needFor(id)
     if (!need) { app.toast('Message d\'origine trop ancien (pas encore chargé)'); return }
@@ -825,7 +840,7 @@
   .eb :global(.cemo) { width: 26px; height: 26px; vertical-align: middle }
   .epick.in { position: absolute; left: auto; right: 10px; bottom: calc(100% + 6px); max-height: 340px; overflow: auto }
   .epick { position: fixed; z-index: 49; width: 322px; max-width: calc(100vw - 16px); max-height: 380px; overflow: auto; padding: 8px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 40px rgba(0, 0, 0, .45); animation: up calc(.22s * var(--spd)) var(--ease) both }
-  .eh { font: 600 11px Inter, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 4px 4px 2px }
+  .eh { font: 600 12px Inter, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 4px 4px 2px }
   .eg { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px }
   .eb { height: 36px; min-width: 0; padding: 0; border: 0; border-radius: 9px; background: transparent; font-size: 21px; line-height: 1; cursor: pointer; transition: transform calc(.15s * var(--spd)) var(--ease), background .15s }
   .eg.big .eb { height: 44px; font-size: 24px }

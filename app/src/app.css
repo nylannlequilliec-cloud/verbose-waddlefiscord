@@ -70,3 +70,17 @@ body{margin:0;background:#0d0e12}*{box-sizing:border-box}
 .sk.c{border-radius:50%}
 @keyframes skw{to{transform:translateX(100%)}}
 .skin{animation:skin .3s ease both}@keyframes skin{from{opacity:0}to{opacity:1}}
+
+/* Lot 5 : clavier ouvert sur téléphone (classe posée par main.ts) : on garde la place pour lire les messages. */
+html.kb header,html.kb .dlist,html.kb .cdock,html.kb .chead .cmem{display:none!important}
+html.kb .main.fill{padding-top:6px!important}
+/* Info-bulle immédiate (souris) : data-tip="Texte". Pas d'attente comme avec title. */
+@media (hover:hover){
+  [data-tip]{position:relative}
+  [data-tip]:hover::before,[data-tip]:focus-visible::before{content:attr(data-tip);position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);padding:5px 9px;border-radius:8px;background:var(--surface2-o,var(--surface2));color:var(--text);border:1px solid var(--border);font:600 12px Inter,sans-serif;white-space:nowrap;pointer-events:none;z-index:70;box-shadow:0 8px 20px rgba(0,0,0,.35);animation:tipin .12s ease both}
+  @keyframes tipin{from{opacity:0;transform:translate(-50%,-3px)}to{opacity:1;transform:translateX(-50%)}}
+}
+/* Grandes cibles (réglage, allumé par défaut au tactile) : 48 px minimum. */
+.big header .grp .tab{height:48px!important}
+.big .seg,.big .stab,.big .ftab{height:44px!important}
+.big .ra:not(.dial){width:44px!important;height:44px!important}

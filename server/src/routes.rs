@@ -47,6 +47,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::unfurl::router())
         .merge(crate::gifs::router())
         .merge(crate::profiles::router())
+        .merge(crate::lot5::router())
 }
 
 pub fn ev(e: &ServerEvent) -> String {
@@ -91,10 +92,16 @@ async fn register(
     if !state.limiter.check(&format!("reg:{ip}"), 10, 60 * MIN) {
         return Err(AppError::TooMany);
     }
-    // Le code d'invitation ne tient pas compte des majuscules (clavier Android).
-    if !req.invite.trim().eq_ignore_ascii_case(state.invite_code.as_str()) {
-        return Err(AppError::Forbidden);
-    }
+    // Le code d'invitation ne tient pas compte des majuscules (clavier Android). On accepte aussi un lien
+    // ou un code d'invitation de serveur encore valable : le nouveau compte entre alors dans ce serveur.
+    let invite = crate::lot5::invite_code_of(&req.invite);
+    let guild_code = if invite.eq_ignore_ascii_case(state.invite_code.as_str()) {
+        None
+    } else if crate::guilds::valid_invite_guild(&state, &crate::guilds::norm_code(&invite)).await.is_ok() {
+        Some(invite.clone())
+    } else {
+        return Err(AppError::ForbiddenMsg("code d'invitation incorrect ou expiré".into()));
+    };
     let username = req.username.trim().to_lowercase();
     if !valid_username(&username) {
         return Err(AppError::BadRequest(
@@ -138,6 +145,12 @@ async fn register(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if let Some(code) = guild_code {
+        // Le compte existe déjà : si le serveur refuse (invitation épuisée entre-temps), on n'échoue pas l'inscription.
+        if let Err(e) = crate::guilds::join_with_code(&state, id, &code).await {
+            tracing::info!("inscription par invitation {code} : serveur non rejoint ({e})");
+        }
+    }
     Ok(Json(AuthResp { token, user: get_user(&state, id).await?.me() }))
 }
 

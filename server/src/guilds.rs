@@ -1333,12 +1333,12 @@ async fn audit_log(
 
 const VALID_INVITE: &str = "(i.expires_at IS NULL OR i.expires_at > now()) AND (i.max_uses IS NULL OR i.uses < i.max_uses)";
 
-fn norm_code(code: &str) -> String {
+pub(crate) fn norm_code(code: &str) -> String {
     code.trim().to_ascii_uppercase()
 }
 
 /// Serveur d'une invitation encore valable.
-async fn valid_invite_guild(state: &AppState, code: &str) -> AppResult<Uuid> {
+pub(crate) async fn valid_invite_guild(state: &AppState, code: &str) -> AppResult<Uuid> {
     sqlx::query_scalar::<_, Uuid>(&format!("SELECT i.guild_id FROM invites i WHERE i.code = $1 AND {VALID_INVITE}"))
         .bind(code)
         .fetch_optional(&state.db)
@@ -1465,10 +1465,16 @@ async fn join_invite(
     if !state.limiter.check(&format!("invite-join:{uid}"), 30, HOUR) {
         return Err(AppError::TooMany);
     }
-    let code = norm_code(&code);
+    Ok(Json(join_with_code(&state, uid, &code).await?))
+}
+
+/// Entre dans le serveur d'une invitation encore valable (aussi utilisé à l'inscription par lien d'invitation).
+pub(crate) async fn join_with_code(state: &AppState, uid: Uuid, code: &str) -> AppResult<Guild> {
+    let state = state.clone();
+    let code = norm_code(code);
     let gid = valid_invite_guild(&state, &code).await?;
     if perms::find_member(&state.db, gid, uid).await?.is_some() {
-        return Ok(Json(load_guild(&state, gid, uid).await?));
+        return load_guild(&state, gid, uid).await;
     }
     let banned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM bans WHERE guild_id = $1 AND user_id = $2)")
         .bind(gid)
@@ -1491,14 +1497,14 @@ async fn join_invite(
     }
     if !add_member(&mut tx, gid, uid, "member").await? {
         drop(tx);
-        return Ok(Json(load_guild(&state, gid, uid).await?));
+        return load_guild(&state, gid, uid).await;
     }
     tx.commit().await?;
     sync_members(&state, gid).await?;
     share_presence(&state, uid, &guild_member_ids(&state, gid).await?);
     audit(&state, gid, uid, "member_join", Some(uid), &user_name(&state, uid).await, json!({ "invite": code })).await;
     notify_guild(&state, gid).await?;
-    Ok(Json(load_guild(&state, gid, uid).await?))
+    load_guild(&state, gid, uid).await
 }
 
 #[cfg(test)]

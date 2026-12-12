@@ -21,6 +21,7 @@
 
   import Skeleton from './components/Skeleton.svelte'
   import Confirm from './components/Confirm.svelte'
+  import PopMenu from './components/PopMenu.svelte'
   // Paramètres d'un serveur / d'un salon (plein écran) : chargés à la première ouverture.
   const loadGs = () => import('./components/ServerSettings.svelte')
   const loadCs = () => import('./components/ChannelSettings.svelte')
@@ -87,6 +88,8 @@
     <div data-tauri-drag-region style="height:48px;flex-shrink:0;display:flex;justify-content:flex-end;align-items:center;padding:0 10px"><WinCtl /></div>
   {/if}
   {#if app.me}
+    <!-- Clavier : premier arrêt Tab, saute directement au champ de message. -->
+    <button class="skip" onclick={() => document.getElementById('fz-msg')?.focus()}>Aller au champ de message</button>
     <Header />
     <CallDock />
     <main class="main" class:fill={app.screen === 'dis' || (app.screen === 'com' && app.guilds.length > 0)} style="flex:1;min-height:0;overflow:auto;padding:16px 16px 100px;position:relative;zoom:{app.prefs.scale / 100}">
@@ -103,6 +106,7 @@
     <Ring />
     <ProfileCard />
     <Confirm />
+    <PopMenu />
     {#if app.toastMsg}<div style="position:absolute;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;z-index:40;pointer-events:none"><div role="status" class="msg" style="padding:10px 16px;border-radius:12px;background:var(--surface2);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:14px;font-weight:600">{app.toastMsg}</div></div>{/if}
   {:else if booting}
     <!-- Le squelette de démarrage (index.html) reste affiché par-dessus. -->
@@ -122,6 +126,8 @@
 </div>
 
 <style>
+  .skip{position:absolute;left:12px;top:-60px;z-index:90;height:40px;padding:0 14px;border:0;border-radius:10px;background:var(--accent);color:var(--on-accent);font:600 14px Inter,sans-serif;cursor:pointer}
+  .skip:focus-visible{top:12px}
   .appbg{position:absolute;inset:0;z-index:-1;pointer-events:none;animation:bgin calc(.8s*var(--spd)) var(--ease) both}
   @keyframes bgin{from{opacity:0;transform:scale(1.04)}to{opacity:1;transform:none}}
   /* Accent en dégradé : onglets, interrupteurs, boutons d'accent. */

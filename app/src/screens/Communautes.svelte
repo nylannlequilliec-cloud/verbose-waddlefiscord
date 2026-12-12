@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openMenu, muteEntries, type MenuEntry } from '../lib/menu.svelte'
   // Serveurs (communautés) façon Discord : rangée d'icônes en haut, salons rangés par catégories,
   // discussion, membres groupés par rôle. Les réglages s'ouvrent en plein écran (ServerSettings).
   import { app, touch } from '../lib/store.svelte'
@@ -38,6 +39,10 @@
   let chParent = $state('')
   let chPrivate = $state(false)
 
+  /** Clic droit / appui long sur un serveur. */
+  function guildMenu(id: string): MenuEntry[] {
+    return [{ label: 'Paramètres du serveur', icon: 'gear', run: () => (app.guildSettings = id) }, 'sep', ...muteEntries(id)]
+  }
   // membres et menus
   let memberMenu = $state<{ gid: string; uid: string; x: number; y: number } | null>(null)
   let pinsOpen = $state(false)
@@ -109,13 +114,16 @@
     void g?.member_count
     if (id && (showMembers || !app.guildMembers[id])) app.loadMembers(id)
   })
+  let memQ = $state('')
   const groups = $derived.by(() => {
     if (!g || !members) return []
     const hoisted = [...(g.roles ?? [])].filter((r) => r.hoist).sort((a, b) => b.position - a.position)
     const name = (m: Member) => (m.nick || m.user.display_name).toLowerCase()
     const out: { key: string; title: string; list: Member[] }[] = hoisted.map((r) => ({ key: r.id, title: r.name, list: [] }))
     const online: Member[] = [], offline: Member[] = []
+    const q = memQ.trim().toLowerCase()
     for (const m of members) {
+      if (q && !(name(m) + ' ' + m.user.username.toLowerCase()).includes(q)) continue
       if (!app.online[m.user.id]) { offline.push(m); continue }
       const h = hoisted.find((r) => m.roles?.includes(r.id))
       if (h) out.find((x) => x.key === h.id)!.list.push(m)
@@ -167,6 +175,10 @@
   async function copyInvite() {
     if (invite && await copyText(invite.code)) { copied = true; setTimeout(() => (copied = false), 1600) }
   }
+  let copiedLink = $state(false)
+  async function copyLink() {
+    if (invite && await copyText(`${app.server}/i/${invite.code}`)) { copiedLink = true; setTimeout(() => (copiedLink = false), 1600) }
+  }
   async function sendTo(id: string) {
     if (!invite || !g) return
     if (await act(() => app.sendInviteTo(id, invite!.code, g.name))) sentTo[id] = true
@@ -184,17 +196,32 @@
 </script>
 
 <section class="scr gld" style="display:flex;flex-direction:column;gap:10px;min-height:0">
-  <!-- Rangée des serveurs -->
-  <nav aria-label="Tes serveurs" class="glist">
-    {#each app.guilds as s (s.id)}
-      {@const unread = s.channels.some((c) => c.unread > 0)}
-      <button class="gicon" class:on={app.guild === s.id} onclick={() => app.pickGuild(s.id)} title={s.name} aria-label="{s.name}{unread ? ', non lu' : ''}" aria-current={app.guild === s.id ? 'true' : undefined} style="--c:{col(s.name)}">
-        {#if s.icon_url}<img src={app.fileUrl(s.icon_url)} alt="">{:else}{ini(s.name)}{/if}
-        {#if unread && app.guild !== s.id}<span class="gdot"></span>{/if}
-      </button>
-    {/each}
-    <button class="gicon add" class:on={panel === 'new'} onclick={() => open('new')} title="Créer ou rejoindre un serveur" aria-label="Créer ou rejoindre un serveur"><Icon name="plus" sw={2.4} /></button>
-  </nav>
+  <div class="gtop">
+    <!-- Rangée des serveurs -->
+    <nav aria-label="Tes serveurs" class="glist">
+      {#each app.guilds as s (s.id)}
+        {@const unread = s.channels.some((c) => c.unread > 0)}
+        <button class="gicon" class:on={app.guild === s.id} class:muted={app.isMuted(s.id)} onclick={() => app.pickGuild(s.id)} oncontextmenu={(e) => openMenu(e, guildMenu(s.id), s.name)} data-tip={s.name} aria-label="{s.name}{unread ? ', non lu' : ''}{app.isMuted(s.id) ? ', en sourdine' : ''}" aria-current={app.guild === s.id ? 'true' : undefined} style="--c:{col(s.name)}">
+          {#if s.icon_url}<img src={app.fileUrl(s.icon_url)} alt="">{:else}{ini(s.name)}{/if}
+          {#if unread && app.guild !== s.id && !app.isMuted(s.id)}<span class="gdot"></span>{/if}
+          {#if app.isMuted(s.id)}<span class="gmute"><Icon name="belloff" size={12} sw={2.4} /></span>{/if}
+        </button>
+      {/each}
+      <button class="gicon add" class:on={panel === 'new'} onclick={() => open('new')} title="Créer ou rejoindre un serveur" aria-label="Créer ou rejoindre un serveur"><Icon name="plus" sw={2.4} /></button>
+    </nav>
+    {#if g && panel !== 'new'}
+      <!-- En-tête du serveur (avec sa bannière) -->
+      <div class="ghead" class:bnr={!!g.banner_url} style={g.banner_url ? `--bn:url(${app.fileUrl(g.banner_url)})` : ''}>
+        <h1 style="margin:0;font:700 20px 'Space Grotesk',sans-serif;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{g.name}</h1>
+        {#if timedOut(g.timeout_until, app.now)}<span class="tmo" title="Exclu temporairement"><Icon name="clock" size={14} />Exclu jusqu'à {new Date(g.timeout_until!).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>{/if}
+        <span style="flex:1"></span>
+        {#if canInvite}<button class="btn" class:on={panel === 'invite'} onclick={() => open('invite')} style="background:var(--accent);color:var(--on-accent)">Inviter</button>{/if}
+        <button class="nb" class:on={showMembers} onclick={() => (showMembers = !showMembers)} aria-pressed={showMembers} aria-label="Membres" title="Membres" style="font-size:13px">{g.member_count} <span class="hide-sm">membres</span></button>
+        <button class="nb" class:muted-on={app.isMuted(g.id)} onclick={(e) => openMenu(e.currentTarget, muteEntries(g.id), 'Notifications du serveur')} aria-haspopup="menu" aria-label={app.isMuted(g.id) ? `Serveur en sourdine ${app.muteLabel(g.id)}` : 'Rendre le serveur muet'} data-tip={app.isMuted(g.id) ? `Muet ${app.muteLabel(g.id)}` : 'Rendre muet'}><Icon name={app.isMuted(g.id) ? 'belloff' : 'bell'} /></button>
+        <button class="nb" onclick={() => (app.guildSettings = g.id)} aria-label="Paramètres du serveur" title="Paramètres du serveur"><Icon name="gear" /></button>
+      </div>
+    {/if}
+  </div>
 
   {#if panel === 'new' || !app.guilds.length}
     <div class="g-new">
@@ -235,15 +262,7 @@
   {/if}
 
   {#if g && panel !== 'new'}
-    <!-- En-tête du serveur (avec sa bannière) -->
-    <div class="ghead" class:bnr={!!g.banner_url} style={g.banner_url ? `--bn:url(${app.fileUrl(g.banner_url)})` : ''}>
-      <h1 style="margin:0;font:700 20px 'Space Grotesk',sans-serif;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{g.name}</h1>
-      {#if timedOut(g.timeout_until, app.now)}<span class="tmo" title="Exclu temporairement"><Icon name="clock" size={14} />Exclu jusqu'à {new Date(g.timeout_until!).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>{/if}
-      <span style="flex:1"></span>
-      {#if canInvite}<button class="btn" class:on={panel === 'invite'} onclick={() => open('invite')} style="background:var(--accent);color:var(--on-accent)">Inviter</button>{/if}
-      <button class="nb" class:on={showMembers} onclick={() => (showMembers = !showMembers)} aria-pressed={showMembers} aria-label="Membres" title="Membres" style="font-size:13px">{g.member_count} <span class="hide-sm">membres</span></button>
-      <button class="nb" onclick={() => (app.guildSettings = g.id)} aria-label="Paramètres du serveur" title="Paramètres du serveur"><Icon name="gear" /></button>
-    </div>
+
 
     {#if panel === 'invite'}
       <div class="card flat msg gpanel" use:layer={{ open: true, close: () => (panel = '') }}>
@@ -254,9 +273,10 @@
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <code style="flex:1;min-width:160px;font:700 20px 'JetBrains Mono',monospace;letter-spacing:2px;padding:10px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--border)">{invite?.code ?? '…'}</code>
+          <button class="btn" onclick={copyLink} disabled={!invite} style="background:var(--accent);color:var(--on-accent)">{copiedLink ? 'Lien copié !' : 'Copier le lien'}</button>
           <button class="btn" onclick={copyInvite} disabled={!invite} style="background:var(--surface2);color:var(--text)">{copied ? 'Copié !' : 'Copier le code'}</button>
         </div>
-        <p style="margin:0;font-size:12px;color:var(--muted)">Ton ami le colle dans Communautés → + → Rejoindre. Ou envoie-le-lui directement :</p>
+        <p style="margin:0;font-size:12px;color:var(--muted)">Le lien marche même pour quelqu'un qui n'a pas encore Fiscord : il explique où télécharger l'appli, et le compte créé avec entre directement ici. Déjà sur Fiscord ? Communautés → + → Rejoindre. Ou envoie-le directement :</p>
         <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto">
           {#each app.friends.friends as f (f.id)}
             <div style="display:flex;align-items:center;gap:10px">
@@ -308,8 +328,8 @@
           {@const n = app.inRoom(c.id).length}
           <span class="gchan-row" class:drop={dropAt === c.id} {...dnd(c)}>
             {#if c.kind === 'text'}
-              <button class="gchan" class:on={app.chan === c.id} class:unread={c.unread > 0 && app.chan !== c.id} onclick={() => app.pickChannel(c.id)} aria-current={app.chan === c.id ? 'true' : undefined}>
-                <span class="ci"><Icon name={isPrivate(c) ? 'lock' : 'hash'} size={15} /></span><span class="cn">{c.name}</span>{#if (c.slowmode_secs ?? 0) > 0}<span class="cmeta" title="Mode lent"><Icon name="clock" size={12} /></span>{/if}{#if c.unread > 0 && app.chan !== c.id}<span class="sr">, non lu</span>{/if}
+              <button class="gchan" class:on={app.chan === c.id} class:unread={c.unread > 0 && app.chan !== c.id && !app.isMuted(c.id)} class:muted={app.isMuted(c.id)} onclick={() => app.pickChannel(c.id)} oncontextmenu={(e) => openMenu(e, muteEntries(c.id), '#' + c.name)} aria-current={app.chan === c.id ? 'true' : undefined}>
+                <span class="ci"><Icon name={isPrivate(c) ? 'lock' : 'hash'} size={15} /></span><span class="cn">{c.name}</span>{#if (c.slowmode_secs ?? 0) > 0}<span class="cmeta" title="Mode lent"><Icon name="clock" size={12} /></span>{/if}{#if app.isMuted(c.id)}<span class="cmeta" title="Muet {app.muteLabel(c.id)}"><Icon name="belloff" size={12} /></span>{/if}{#if c.unread > 0 && app.chan !== c.id}<span class="sr">, non lu</span>{/if}
               </button>
             {:else}
               <button class="gchan" class:on={app.callConv === c.id} onclick={() => app.joinCall(c.id)} disabled={app.joining === c.id || (!canC(g, c, P.CONNECT))}
@@ -359,7 +379,8 @@
             <span style="flex:1"></span>
             {#if app.cut}<span role="status" style="font-size:12px;font-weight:600;color:var(--accent)">Reconnexion…</span>{/if}
             {#if (ch.slowmode_secs ?? 0) > 0}<span class="slow" title="Mode lent : un message toutes les {ch.slowmode_secs} s"><Icon name="clock" size={14} />{ch.slowmode_secs! >= 60 ? `${Math.round(ch.slowmode_secs! / 60)} min` : `${ch.slowmode_secs} s`}</span>{/if}
-            <div use:layer={{ open: pinsOpen, close: () => (pinsOpen = false) }} style="position:relative">
+            <div use:layer={{ open: pinsOpen, close: () => (pinsOpen = false) }} style="position:relative;display:flex;align-items:center;gap:4px">
+              {#if ch.conversation_id}<button class="nb" onclick={() => { app.searchScope = ch.conversation_id; app.search = true }} aria-label="Chercher dans #{ch.name}" data-tip="Chercher dans le salon" style="width:38px;height:38px"><Icon name="search" size={18} /></button>{/if}
               <button class="nb" class:on={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)} aria-expanded={pinsOpen} aria-label="Messages épinglés" title="Messages épinglés" style="width:38px;height:38px"><Icon name="pin" size={18} /></button>
               {#if pinsOpen}<div style="position:absolute;right:0;top:44px;z-index:20"><Pins convId={ch.conversation_id} onclose={() => (pinsOpen = false)} /></div>{/if}
             </div>
@@ -374,6 +395,11 @@
       {#if showMembers}
         <aside class="gmembers card flat msg" aria-label="Membres">
           {#if !members}<span class="mgh">Membres</span><Skeleton kind="rows" n={5} label="Chargement des membres" />{:else}
+            {#if members.length > 8}
+              <label class="sr" for="mem-q">Chercher un membre</label>
+              <input id="mem-q" class="field memq" bind:value={memQ} placeholder="Chercher un membre…" autocomplete="off">
+            {/if}
+            {#if memQ.trim() && !groups.length}<p class="mcs" style="padding:8px">Personne ne s'appelle comme ça ici.</p>{/if}
             {#each groups as grp (grp.key)}
               <span class="mgh">{grp.title} — {grp.list.length}</span>
               {#each grp.list as m (m.user.id)}
@@ -402,7 +428,14 @@
 </section>
 
 <style>
-  .glist{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 6px;flex-shrink:0;scrollbar-width:thin}
+  /* Rangée des serveurs et en-tête du serveur sur la même ligne (on gagne ~60 px pour les messages). */
+  .gtop{display:flex;align-items:center;gap:14px;flex-shrink:0;min-width:0}
+  .gtop .ghead{flex:1;min-width:0}
+  .glist{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 6px;flex-shrink:1;min-width:0;max-width:55%;scrollbar-width:thin}
+  .gmute{position:absolute;right:-4px;bottom:-4px;width:20px;height:20px;border-radius:50%;background:var(--surface2);color:var(--muted);display:grid;place-items:center;box-shadow:0 0 0 2px var(--bg)}
+  .gicon.muted:not(.on){opacity:.65}
+  .gchan.muted .cn{opacity:.55}
+  .muted-on{color:var(--accent)}
   .gicon{position:relative;flex-shrink:0;width:52px;height:52px;border-radius:18px;border:0;cursor:pointer;background:var(--c,var(--surface2));color:#0d0e12;font:700 18px 'Space Grotesk',sans-serif;display:grid;place-items:center;transition:border-radius calc(.3s*var(--spd)) var(--ease),transform calc(.25s*var(--spd)) var(--ease),box-shadow .2s;padding:0}
   .gicon img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
   .gicon:hover{border-radius:14px;transform:translateY(-2px)}
@@ -421,9 +454,9 @@
   .gadd{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;margin-bottom:4px;border:1px dashed var(--border);border-radius:10px;background:transparent;color:var(--muted);font:600 13px Inter,sans-serif;cursor:pointer}
   .gadd:hover{color:var(--text);border-color:var(--muted)}
   .gcat-row{display:flex;align-items:center;margin-top:8px;border-radius:8px}
-  .gcat{flex:1;min-width:0;display:flex;align-items:center;gap:4px;border:0;background:none;cursor:pointer;font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:6px 4px;text-align:left}
+  .gcat{flex:1;min-width:0;display:flex;align-items:center;gap:4px;border:0;background:none;cursor:pointer;font:700 12px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:6px 4px;text-align:left}
   .gcat:hover{color:var(--text)}
-  .mgh{display:block;flex-shrink:0;font:700 11px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:12px 8px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mgh{display:block;flex-shrink:0;font:700 12px Inter,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:12px 8px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .mgh:first-child{padding-top:4px}
   .gcat .cn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .chv{display:grid;transition:transform calc(.25s*var(--spd)) var(--ease)}
@@ -436,14 +469,14 @@
   .gchan{flex:1;min-width:0;display:flex;align-items:center;gap:6px;text-align:left;height:36px;padding:0 8px;border:0;border-radius:10px;background:transparent;color:var(--muted);font:500 14px Inter,sans-serif;cursor:pointer;white-space:nowrap;transition:background .2s,color .2s}
   .gchan .ci{display:grid;opacity:.75;flex-shrink:0}
   .gchan .cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .cmeta{display:grid;opacity:.7;font-size:11px;font-weight:700}
+  .cmeta{display:grid;opacity:.7;font-size:12px;font-weight:700}
   .cmeta.lim{display:inline-block;padding:1px 5px;border-radius:6px;background:var(--bg);font-family:'JetBrains Mono',monospace}
   .cmeta.full{color:var(--danger)}
   .gchan:hover:not(:disabled){background:var(--surface2);color:var(--text)}
   .gchan.on{background:var(--surface2);color:var(--text);font-weight:700}
   .gchan.unread{color:var(--text);font-weight:700}
   .gchan:disabled{cursor:not-allowed;opacity:.6}
-  .soon{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--bg);margin-left:4px}
+  .soon{font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--bg);margin-left:4px}
   .gpen{width:28px;height:28px;flex-shrink:0;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;display:grid;place-items:center;opacity:0;transition:opacity .15s}
   .gchan-row:hover .gpen,.gcat-row:hover .gpen,.gpen:focus-visible{opacity:.8}
   .gpen:hover{opacity:1!important;background:var(--surface2);color:var(--text)}
@@ -453,6 +486,7 @@
   .vwho span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .vwho .mut{color:var(--danger);display:grid}
   .slow{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--muted)}
+  .memq{height:38px;margin:2px 2px 6px;font-size:14px;flex-shrink:0}
   .gmembers{width:240px;flex-shrink:0;padding:6px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:1px}
   .gmem{width:100%;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 8px;border:0;border-radius:10px;background:transparent;color:var(--text);font:500 14px Inter,sans-serif;cursor:pointer;text-align:left}
   .gmem:hover,.gmem.sel{background:var(--surface2)}
@@ -460,13 +494,15 @@
   .gmem.off:hover{opacity:.85}
   .mn{flex:1;min-width:0;display:flex;flex-direction:column}
   .mn > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .mcs{font-size:11px;color:var(--muted)}
-  .grole{font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--surface2);color:var(--muted)}
+  .mcs{font-size:12px;color:var(--muted)}
+  .grole{font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px;background:var(--surface2);color:var(--muted)}
   .mpop{position:fixed;z-index:25;background:var(--surface2);box-shadow:0 18px 40px rgba(0,0,0,.5);max-height:calc(100vh - 16px);overflow:auto;animation:mp calc(.22s*var(--spd)) var(--ease)}
   @keyframes mp{from{opacity:0;transform:translateY(-6px) scale(.97)}}
   /* Clavier ouvert sur téléphone : on garde la place pour les messages. */
   @media (max-height:520px){ .glist,.gchans{display:none} .ghead{display:none} }
   @media (max-width:760px){
+    .gtop{flex-direction:column;align-items:stretch;gap:8px}
+    .glist{max-width:none}
     .gbody{flex-direction:column;position:relative}
     .gchans{width:auto;flex-direction:row;align-items:center;overflow-x:auto;overflow-y:hidden;padding:6px;flex:0 0 auto}
     .gcat-row{display:none}

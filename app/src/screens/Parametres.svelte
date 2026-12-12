@@ -36,6 +36,7 @@
       { t: 'range', k: 'sat', l: 'Saturation', h: 'Couleurs plus vives ou plus douces', min: 0, max: 160, step: 5, u: '%' },
       { t: 'sw', k: 'glass', l: 'Effet verre', h: 'Barre et cartes translucides et floutées (plus gourmand)' },
       { t: 'seg', k: 'startScreen', l: 'Écran au démarrage', o: [['dis', 'Discussion'], ['con', 'Appels'], ['com', 'Communautés']] },
+      { t: 'sw', k: 'navLabels', l: 'Noms à côté des icônes', h: 'Dans la barre du haut (sur ordinateur)' },
     ] },
     { tab: 'apparence', title: 'Messages', rows: [
       { t: 'range', k: 'fontSize', l: 'Taille du texte', h: 'Dans les discussions', min: 12, max: 20, step: 1, u: 'px' },
@@ -131,7 +132,7 @@
       { t: 'sw', k: 'showActivity', l: 'Montrer mon activité', h: '« En appel » sur ma carte de profil' },
       { t: 'sw', k: 'sendTyping', l: 'Montrer quand j\'écris', h: 'Les autres voient « … écrit »' },
     ] },
-    { tab: 'prive', title: 'Compte et sécurité', rows: [{ t: 'block', b: 'account', l: 'Mot de passe et déconnexion', kw: 'mot de passe sécurité déconnexion appareils' }] },
+    { tab: 'prive', title: 'Compte et sécurité', rows: [{ t: 'block', b: 'account', l: 'Mot de passe et déconnexion', kw: 'mot de passe sécurité déconnexion appareils admin oublié invitation' }] },
 
     { tab: 'a11y', title: 'Lisibilité', rows: [
       { t: 'sw', k: 'highContrast', l: 'Contraste élevé', h: 'Bordures et textes secondaires plus marqués' },
@@ -317,7 +318,7 @@
                 <div class="logo" aria-hidden="true">F</div>
                 <div class="lab"><b>Fiscord {updater.version}</b><small>L'appli de discussion et d'appels entre potes. Tes messages restent sur ton serveur.</small>
                   {#if updater.error}<small role="alert" style="color:var(--danger)">{updater.error}</small>{/if}</div>
-                {#if updater.next}<button class="btn" onclick={() => updater.install()} style="background:#2f9e5c;color:#fff">Installer la version {updater.next}</button>
+                {#if updater.next}<button class="btn" onclick={() => updater.install()} style="background:#23854f;color:#fff">Installer la version {updater.next}</button>
                 {:else if updater.version}<button class="btn ghost" onclick={checkNow} disabled={checking}>{checking ? 'Recherche…' : 'Vérifier les mises à jour'}</button>
                 {:else}<small>Mises à jour automatiques dans l'appli installée.</small>{/if}
               </div>

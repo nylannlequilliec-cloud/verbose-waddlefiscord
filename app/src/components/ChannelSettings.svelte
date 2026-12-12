@@ -250,7 +250,7 @@
   .wrap{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
   .box{padding:18px;display:flex;flex-direction:column;gap:8px;min-width:0}
   h2{margin:0;font-size:16px}
-  h3{margin:12px 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+  h3{margin:12px 0 2px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
   p{margin:0}
   .hint{font-size:12px;color:var(--muted);font-weight:400}
   .inh{color:var(--accent)}
